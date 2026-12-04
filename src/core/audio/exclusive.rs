@@ -1,4 +1,5 @@
 use crate::core::audio::PcmBlock;
+use crate::core::audio::eq::OutputDsp;
 use crate::core::audio::shared::OutputSharedState;
 use crate::core::types::{OutputFormatInfo, OutputMode};
 use crossbeam_channel::{Receiver, bounded};
@@ -162,8 +163,7 @@ impl ExclusiveOutput {
                 let mut analysis_prod = analysis_prod;
                 let mut current_block: Option<PcmBlock> = None;
                 let mut block_idx = 0usize;
-                let mut smoothed_gain = 0.0f32;
-                let ramp_step = 1.0 / ((sample_rate as f32 * 0.008).max(1.0));
+                let mut dsp = OutputDsp::new(sample_rate);
                 let frame_bytes = (bits as usize / 8) * channels as usize;
                 let mut raw_buf = vec![0u8; buffer_frames * frame_bytes];
                 let mut last_default_check = Instant::now();
@@ -208,8 +208,7 @@ impl ExclusiveOutput {
                             &shared,
                             &mut current_block,
                             &mut block_idx,
-                            &mut smoothed_gain,
-                            ramp_step,
+                            &mut dsp,
                         );
                         let off = f * frame_bytes;
                         if is_float && bits == 32 {
@@ -310,22 +309,13 @@ fn pull_stereo_frame(
     shared: &OutputSharedState,
     current_block: &mut Option<PcmBlock>,
     block_idx: &mut usize,
-    smoothed_gain: &mut f32,
-    ramp_step: f32,
+    dsp: &mut OutputDsp,
 ) -> (f32, f32) {
     let active_gen = shared.active_generation.load(Ordering::Acquire);
     let paused = shared.paused.load(Ordering::Acquire);
     let target_gain = if paused { 0.0 } else { shared.target_gain() };
 
-    if (*smoothed_gain - target_gain).abs() <= ramp_step {
-        *smoothed_gain = target_gain;
-    } else if *smoothed_gain < target_gain {
-        *smoothed_gain += ramp_step;
-    } else {
-        *smoothed_gain -= ramp_step;
-    }
-
-    if paused && *smoothed_gain <= 0.0001 {
+    if dsp.ramp_to(target_gain) && paused {
         return (0.0, 0.0);
     }
 
@@ -369,9 +359,11 @@ fn pull_stereo_frame(
         let (l, r) = (b.samples[idx], b.samples[idx + 1]);
         *block_idx += 1;
         let _ = analysis_prod.try_push((l, r));
-        (
-            (l * *smoothed_gain).clamp(-1.0, 1.0),
-            (r * *smoothed_gain).clamp(-1.0, 1.0),
+        dsp.process(
+            (l, r),
+            shared.eq_gains.load(Ordering::Relaxed),
+            b.generation,
+            b.track_id,
         )
     } else {
         (0.0, 0.0)
@@ -396,14 +388,15 @@ mod tests {
                 valid_frames: BLOCK_FRAMES,
                 ..PcmBlock::default()
             };
-            for (index, stereo) in block.samples.chunks_exact_mut(2).enumerate() {
+            for (index, stereo) in block.samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let phase = (start + index) as f32 * std::f32::consts::TAU / 48.0;
                 let sample = 0.02 * phase.sin();
                 stereo.copy_from_slice(&[sample, sample]);
             }
             assert!(output.try_push(block).is_ok());
         }
-        let (mut block, mut index, mut gain) = (None, 0, 0.0);
+        let (mut block, mut index) = (None, 0);
+        let mut dsp = OutputDsp::new(48_000);
         let mut loudest: f32 = 0.0;
         for _ in 0..FFT_SIZE {
             let (left, _) = pull_stereo_frame(
@@ -412,8 +405,7 @@ mod tests {
                 &shared,
                 &mut block,
                 &mut index,
-                &mut gain,
-                1.0,
+                &mut dsp,
             );
             loudest = loudest.max(left.abs());
         }

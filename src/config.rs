@@ -1,4 +1,5 @@
 use crate::app::local::LocalView;
+use crate::core::audio::eq::EqSettings;
 use crate::core::library::{
     AudioProbe, dir_contains_audio, is_supported_audio, real_directory, regular_file,
 };
@@ -38,6 +39,9 @@ pub struct AppConfig {
     pub transition_particles: bool,
     pub audio_device: Option<String>,
     pub output_mode: OutputMode,
+    pub equalizer: EqSettings,
+    pub discord_rpc_enabled: bool,
+    pub discord_rpc_client_id: String,
     pub favorite_stations: Vec<RadioStation>,
     pub ytm_save_session: bool,
     pub global_hotkeys_enabled: bool,
@@ -96,6 +100,9 @@ impl<'de> Deserialize<'de> for AppConfig {
             transition_particles,
             audio_device,
             output_mode,
+            equalizer,
+            discord_rpc_enabled,
+            discord_rpc_client_id,
             favorite_stations,
             ytm_save_session,
             global_hotkeys_enabled,
@@ -144,6 +151,9 @@ impl Default for AppConfig {
             transition_particles: true,
             audio_device: None,
             output_mode: OutputMode::Shared,
+            equalizer: EqSettings::default(),
+            discord_rpc_enabled: false,
+            discord_rpc_client_id: String::new(),
             favorite_stations: Vec::new(),
             ytm_save_session: false,
             global_hotkeys_enabled: true,
@@ -278,10 +288,10 @@ pub fn lock_atomic_write(path: &Path) -> io::Result<fs::File> {
 fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &AppConfig) -> bool {
     let mut dirty = false;
     macro_rules! merge {
-        ($($field:ident),+ $(,)?) => {
+        ($($($field:ident).+),+ $(,)?) => {
             $(
-                if previous.$field != current.$field && saved.$field != current.$field {
-                    saved.$field = current.$field.clone();
+                if previous.$($field).+ != current.$($field).+ && saved.$($field).+ != current.$($field).+ {
+                    saved.$($field).+ = current.$($field).+.clone();
                     dirty = true;
                 }
             )+
@@ -307,6 +317,11 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         transition_particles,
         favorite_stations,
         ytm_save_session,
+        equalizer.enabled,
+        equalizer.preset,
+        equalizer.custom_gains,
+        discord_rpc_enabled,
+        discord_rpc_client_id,
     );
     for (index, view) in saved.tab_views.iter_mut().enumerate() {
         if previous.tab_views[index] != current.tab_views[index]
@@ -859,11 +874,39 @@ mod tests {
 #[cfg(test)]
 mod phase_two_tests {
     use super::*;
+    use crate::core::audio::eq::EqPreset;
+
+    #[test]
+    fn equalizer_and_discord_round_trip_and_merge_independently() {
+        let baseline: AppConfig = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert_eq!(baseline.equalizer, EqSettings::default());
+        assert!(!baseline.discord_rpc_enabled);
+        let partial: AppConfig = serde_json::from_str(r#"{"equalizer":{"enabled":true}}"#).unwrap();
+        assert_eq!(partial.equalizer.preset, EqPreset::Flat);
+
+        let mut saved = partial;
+        saved.discord_rpc_client_id = "123456789012345678".into();
+        let mut current = baseline.clone();
+        current.equalizer.adjust(0, 5.0);
+        current.discord_rpc_enabled = true;
+        assert!(merge_config_changes(&mut saved, &baseline, &current));
+        assert!(saved.equalizer.enabled);
+        assert_eq!(saved.equalizer.preset, EqPreset::Custom);
+        assert_eq!(saved.equalizer.custom_gains, [5.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(saved.discord_rpc_enabled);
+        assert_eq!(saved.discord_rpc_client_id, "123456789012345678");
+        assert_eq!(
+            serde_json::from_str::<AppConfig>(&serde_json::to_string(&saved).unwrap()).unwrap(),
+            saved
+        );
+    }
 
     #[test]
     fn concurrent_config_merge_preserves_a_confirmed_output_as_a_pair() {
-        let mut previous = AppConfig::default();
-        previous.audio_device = Some("Previous".into());
+        let previous = AppConfig {
+            audio_device: Some("Previous".into()),
+            ..AppConfig::default()
+        };
         let mut saved = previous.clone();
         saved.output_mode = OutputMode::Exclusive;
         saved.volume = 0.6;

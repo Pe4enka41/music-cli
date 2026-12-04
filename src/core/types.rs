@@ -229,6 +229,7 @@ pub enum AudioCommand {
         request_id: RequestId,
     },
     SetVolume(f32), // 0.0..=1.0
+    SetEqualizer(crate::core::audio::eq::EqSettings),
     SetDevice {
         request_id: RequestId,
         device_name: Option<String>,

@@ -1,5 +1,7 @@
 use crate::app::App;
 use crate::app::ytm_account::AccountAction;
+use crate::core::audio::eq::{BAND_LABELS, EqPreset};
+use crate::core::discord_rpc::valid_client_id;
 use crate::core::media_controls::hotkey::HotkeyAction;
 use crate::core::types::IconSet;
 use crate::ui::hitboxes::{HitAction, HitLayer};
@@ -27,6 +29,12 @@ pub enum SettingsAction {
     Icons,
     GlobalHotkeys,
     Hotkey(HotkeyAction),
+    EqToggle,
+    EqPreset,
+    EqBand(usize),
+    EqReset,
+    DiscordToggle,
+    DiscordClientId,
     #[cfg(windows)]
     TrayEnabled,
     #[cfg(windows)]
@@ -123,11 +131,11 @@ pub struct SettingsState {
     focus: SettingsAction,
     top: Option<RowId>,
     viewport_height: usize,
-    pub hotkey_edit: Option<HotkeyEdit>,
+    pub edit: Option<SettingsEdit>,
 }
 
-pub struct HotkeyEdit {
-    action: HotkeyAction,
+pub struct SettingsEdit {
+    action: SettingsAction,
     pub input: TextField,
     error: Option<String>,
 }
@@ -138,7 +146,7 @@ impl Default for SettingsState {
             focus: SettingsAction::LibraryFolder,
             top: None,
             viewport_height: 0,
-            hotkey_edit: None,
+            edit: None,
         }
     }
 }
@@ -322,7 +330,40 @@ fn rows(app: &App) -> Vec<Row> {
         rows.push(Row::info("account_status", message));
     }
 
+    let eq = app.config.equalizer;
+    rows.push(Row::section("Эквалайзер"));
+    rows.push(Row::action(
+        SettingsAction::EqToggle,
+        format!("Эквалайзер · {}", enabled_label(eq.enabled)),
+    ));
+    rows.push(Row::action(
+        SettingsAction::EqPreset,
+        format!("Пресет · {} [← →]", eq.preset.label()),
+    ));
+    for (band, (label, gain)) in BAND_LABELS.into_iter().zip(eq.gains()).enumerate() {
+        rows.push(Row::action(
+            SettingsAction::EqBand(band),
+            format!("{label} · {gain:+.1} дБ [← →]"),
+        ));
+    }
+    rows.push(Row::action(SettingsAction::EqReset, "Сбросить на Flat"));
+
     rows.push(Row::section("Фоновое управление"));
+    rows.push(Row::action(
+        SettingsAction::DiscordToggle,
+        format!(
+            "Discord Rich Presence · {}",
+            enabled_label(app.config.discord_rpc_enabled)
+        ),
+    ));
+    rows.push(Row::action(
+        SettingsAction::DiscordClientId,
+        if valid_client_id(&app.config.discord_rpc_client_id) {
+            "Discord Application ID · задан"
+        } else {
+            "Discord Application ID · указать"
+        },
+    ));
     #[cfg(target_os = "linux")]
     rows.push(Row::info(
         "mpris",
@@ -447,16 +488,35 @@ pub fn activate(app: &mut App, action: SettingsAction) {
         SettingsAction::GlyphMode => app.cycle_glyph_palette(),
         SettingsAction::Icons => app.toggle_icon_set(),
         SettingsAction::GlobalHotkeys => app.toggle_global_hotkeys(),
-        SettingsAction::Hotkey(action) => {
+        SettingsAction::Hotkey(_) | SettingsAction::DiscordClientId => {
             let mut input = TextField::default();
-            input.set(action.field(&app.config));
-            app.settings.focus = SettingsAction::Hotkey(action);
-            app.settings.hotkey_edit = Some(HotkeyEdit {
+            match action {
+                SettingsAction::Hotkey(hotkey) => input.set(hotkey.field(&app.config)),
+                _ => input.set(&app.config.discord_rpc_client_id),
+            }
+            app.settings.focus = action.clone();
+            app.settings.edit = Some(SettingsEdit {
                 action,
                 input,
                 error: None,
             });
         }
+        SettingsAction::EqToggle => {
+            let mut eq = app.config.equalizer;
+            eq.enabled = !eq.enabled;
+            app.apply_equalizer(eq);
+        }
+        SettingsAction::EqBand(_) => app.settings.focus = action,
+        SettingsAction::EqPreset => {
+            app.settings.focus = action;
+            adjust_eq(app, 1);
+        }
+        SettingsAction::EqReset => {
+            let mut eq = app.config.equalizer;
+            eq.preset = EqPreset::Flat;
+            app.apply_equalizer(eq);
+        }
+        SettingsAction::DiscordToggle => app.toggle_discord(),
         #[cfg(windows)]
         SettingsAction::TrayEnabled => app.toggle_tray(),
         #[cfg(windows)]
@@ -464,23 +524,42 @@ pub fn activate(app: &mut App, action: SettingsAction) {
     }
 }
 
-pub fn edit_hotkey(app: &mut App, key: KeyEvent) {
-    let Some(mut edit) = app.settings.hotkey_edit.take() else {
+pub fn adjust_eq(app: &mut App, step: i32) {
+    let mut eq = app.config.equalizer;
+    match focused(app) {
+        SettingsAction::EqPreset => eq.preset = eq.preset.cycle(step),
+        SettingsAction::EqBand(band) => eq.adjust(band, step as f32),
+        _ => return,
+    }
+    app.apply_equalizer(eq);
+    app.hitboxes.invalidate();
+}
+
+pub fn handle_edit(app: &mut App, key: KeyEvent) {
+    let Some(mut edit) = app.settings.edit.take() else {
         return;
     };
     match crate::ui::keymap::command_key(key) {
         Some(KeyCode::Esc) => {}
         Some(KeyCode::Enter) => {
-            if let Err(error) = app.set_global_hotkey(edit.action, edit.input.as_str()) {
+            let result = match edit.action {
+                SettingsAction::Hotkey(action) => {
+                    app.set_global_hotkey(action, edit.input.as_str())
+                }
+                _ => app
+                    .set_discord_client_id(edit.input.as_str())
+                    .map_err(str::to_owned),
+            };
+            if let Err(error) = result {
                 edit.error = Some(error);
-                app.settings.hotkey_edit = Some(edit);
+                app.settings.edit = Some(edit);
             }
         }
         _ => {
             if edit.input.handle_key(key) {
                 edit.error = None;
             }
-            app.settings.hotkey_edit = Some(edit);
+            app.settings.edit = Some(edit);
         }
     }
     app.hitboxes.invalidate();
@@ -510,12 +589,19 @@ pub fn draw_settings_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
         .title(" Настройки ")
         .border_style(Style::default().fg(Color::Rgb(115, 135, 160)));
     let viewport = block.inner(popup);
-    if let Some(edit) = app.settings.hotkey_edit.as_ref() {
+    if let Some(edit) = app.settings.edit.as_ref() {
         let (before, after) = edit.input.visible_parts(viewport.width);
+        let (title, hint) = match edit.action {
+            SettingsAction::Hotkey(action) => (action.label(), "Пример Ctrl+Alt+Space"),
+            _ => (
+                "Discord Application ID",
+                "ID из Discord Developer Portal · пусто для сброса",
+            ),
+        };
         let mut lines = vec![
-            edit.action.label().to_owned(),
+            title.to_owned(),
             format!("{before}▌{after}"),
-            "Пример Ctrl+Alt+Space · Enter сохранить · Esc отменить".into(),
+            format!("{hint} · Enter сохранить · Esc отменить"),
         ];
         if let Some(error) = &edit.error {
             lines.push(error.clone());
@@ -638,17 +724,17 @@ mod tests {
         app.show_settings = true;
         let action = SettingsAction::Hotkey(HotkeyAction::Previous);
         activate(&mut app, action.clone());
-        app.settings.hotkey_edit.as_mut().unwrap().input.clear();
+        app.settings.edit.as_mut().unwrap().input.clear();
         handle_event(&mut app, Event::Paste("alt + ctrl + right".into()));
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        let edit = app.settings.hotkey_edit.as_mut().unwrap();
+        let edit = app.settings.edit.as_mut().unwrap();
         assert!(edit.error.is_some());
         assert_eq!(app.config.hotkey_previous, "Ctrl+Alt+Left");
         edit.input.clear();
         handle_event(&mut app, Event::Paste("win+ctrl+f7".into()));
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.config.hotkey_previous, "Ctrl+Super+F7");
-        assert!(app.settings.hotkey_edit.is_none());
+        assert!(app.settings.edit.is_none());
         assert_eq!(focused(&app), action);
     }
 

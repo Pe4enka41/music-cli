@@ -6,9 +6,17 @@ use unicode_width::UnicodeWidthStr;
 pub struct TextField {
     text: String,
     cursor: usize,
+    multiline: bool,
 }
 
 impl TextField {
+    pub fn multiline() -> Self {
+        Self {
+            multiline: true,
+            ..Self::default()
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -37,15 +45,17 @@ impl TextField {
         let sanitized: String = input
             .graphemes(true)
             .flat_map(|grapheme| {
-                let single_line = if matches!(
+                let normalized = if matches!(
                     grapheme,
-                    "\r\n" | "\r" | "\n" | "\u{85}" | "\u{2028}" | "\u{2029}" | "\t"
+                    "\r\n" | "\r" | "\n" | "\u{85}" | "\u{2028}" | "\u{2029}"
                 ) {
+                    if self.multiline { "\n" } else { " " }
+                } else if grapheme == "\t" {
                     " "
                 } else {
                     grapheme
                 };
-                single_line.chars().filter(|c| !c.is_control())
+                normalized.chars().filter(|c| !c.is_control() || *c == '\n')
             })
             .collect();
         self.text.insert_str(self.cursor, &sanitized);
@@ -83,8 +93,14 @@ impl TextField {
         match key.code {
             KeyCode::Left => self.cursor = prev,
             KeyCode::Right => self.cursor = next,
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.text.len(),
+            KeyCode::Home => self.cursor = self.line_bounds().0,
+            KeyCode::End => self.cursor = self.line_bounds().1,
+            KeyCode::Enter if self.multiline => {
+                self.insert("\n");
+                return true;
+            }
+            KeyCode::Up if self.multiline => self.move_line(false),
+            KeyCode::Down if self.multiline => self.move_line(true),
             KeyCode::Backspace if prev != self.cursor => {
                 self.text.replace_range(prev..self.cursor, "");
                 self.snap_cursor(prev);
@@ -102,7 +118,9 @@ impl TextField {
 
     /// Keeps the cursor visible within the available cells, including its marker.
     pub fn visible_parts(&self, width: u16) -> (&str, &str) {
-        let (before, after) = self.text.split_at(self.cursor);
+        let (start, end) = self.line_bounds();
+        let before = &self.text[start..self.cursor];
+        let after = &self.text[self.cursor..end];
         let mut left = self.cursor;
         let mut right = 0;
         let mut remaining = usize::from(width).saturating_sub("▌".width());
@@ -121,6 +139,63 @@ impl TextField {
             right += grapheme.len();
         }
         (&self.text[left..self.cursor], &after[..right])
+    }
+
+    fn line_bounds(&self) -> (usize, usize) {
+        if !self.multiline {
+            return (0, self.text.len());
+        }
+        let (before, after) = self.text.split_at(self.cursor);
+        let start = before.rfind('\n').map_or(0, |index| index + 1);
+        let end = self.cursor + after.find('\n').unwrap_or(after.len());
+        (start, end)
+    }
+
+    fn move_line(&mut self, down: bool) {
+        let (start, end) = self.line_bounds();
+        let column = self.text[start..self.cursor].graphemes(true).count();
+        let (start, line) = if down {
+            let Some(after) = self.text.get(end + 1..) else {
+                return;
+            };
+            (end + 1, after.split('\n').next().unwrap_or_default())
+        } else {
+            if start == 0 {
+                return;
+            }
+            let line = self.text[..start - 1]
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default();
+            (start - 1 - line.len(), line)
+        };
+        let offset = line
+            .grapheme_indices(true)
+            .nth(column)
+            .map_or(line.len(), |(i, _)| i);
+        self.cursor = start + offset;
+    }
+
+    pub fn visible_lines(&self, width: u16, height: usize) -> Vec<String> {
+        let (start, end) = self.line_bounds();
+        let mut lines: Vec<_> = self.text[..start]
+            .lines()
+            .rev()
+            .take(height.saturating_sub(1))
+            .map(str::to_owned)
+            .collect();
+        lines.reverse();
+        let (before, after) = self.visible_parts(width);
+        lines.push(format!("{before}▌{after}"));
+        if let Some(after) = self.text.get(end + 1..) {
+            lines.extend(
+                after
+                    .split('\n')
+                    .take(height.saturating_sub(lines.len()))
+                    .map(str::to_owned),
+            );
+        }
+        lines
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::core::audio::PcmBlock;
+use crate::core::audio::eq::OutputDsp;
 use crate::core::queue::QueueTransition;
 use crate::core::types::{OutputFormatInfo, OutputMode};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -26,6 +27,7 @@ pub struct OutputSharedState {
     pub position_ms: AtomicU64,
     pub underruns: AtomicU64,
     pub paused: AtomicBool,
+    pub(super) eq_gains: AtomicU64,
     volume_bits: AtomicU32,
 }
 
@@ -40,6 +42,7 @@ impl OutputSharedState {
             position_ms: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             paused: AtomicBool::new(true),
+            eq_gains: AtomicU64::new(0),
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()),
         }
     }
@@ -208,8 +211,7 @@ impl SharedOutput {
             in_channels: channels as usize,
             current_block: None,
             block_frame_idx: 0,
-            smoothed_gain: 0.0,
-            ramp_step: 1.0 / ((sample_rate as f32 * 0.008).max(1.0)), // ~8 ms click-free ramp
+            dsp: OutputDsp::new(sample_rate),
             was_starved: false,
         };
 
@@ -318,8 +320,7 @@ struct CallbackState {
     in_channels: usize,
     current_block: Option<PcmBlock>,
     block_frame_idx: usize,
-    smoothed_gain: f32,
-    ramp_step: f32,
+    dsp: OutputDsp,
     was_starved: bool,
 }
 
@@ -334,16 +335,7 @@ impl CallbackState {
             self.shared.target_gain()
         };
 
-        // Smooth gain ramp to prevent clicks on pause/resume/volume change
-        if (self.smoothed_gain - target_gain).abs() <= self.ramp_step {
-            self.smoothed_gain = target_gain;
-        } else if self.smoothed_gain < target_gain {
-            self.smoothed_gain += self.ramp_step;
-        } else {
-            self.smoothed_gain -= self.ramp_step;
-        }
-
-        if paused && self.smoothed_gain <= 0.0001 {
+        if self.dsp.ramp_to(target_gain) && paused {
             return (0.0, 0.0);
         }
 
@@ -376,17 +368,15 @@ impl CallbackState {
                     self.current_block = Some(b);
                     self.block_frame_idx = 0;
                     if self.was_starved {
-                        self.smoothed_gain = 0.0;
+                        self.dsp.fade_in();
                         self.was_starved = false;
                     }
                     break;
                 }
                 None => {
-                    if !paused {
-                        if !self.was_starved {
-                            self.shared.underruns.fetch_add(1, Ordering::Relaxed);
-                            self.was_starved = true;
-                        }
+                    if !paused && !self.was_starved {
+                        self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+                        self.was_starved = true;
                     }
                     return (0.0, 0.0);
                 }
@@ -403,8 +393,12 @@ impl CallbackState {
             };
             self.block_frame_idx += 1;
             let _ = self.analysis_prod.try_push((l, r));
-            let g = self.smoothed_gain;
-            ((l * g).clamp(-1.0, 1.0), (r * g).clamp(-1.0, 1.0))
+            self.dsp.process(
+                (l, r),
+                self.shared.eq_gains.load(Ordering::Relaxed),
+                b.generation,
+                b.track_id,
+            )
         } else {
             (0.0, 0.0)
         }
@@ -524,8 +518,7 @@ mod tests {
             in_channels: 2,
             current_block: None,
             block_frame_idx: 0,
-            smoothed_gain: 0.0,
-            ramp_step: 1.0,
+            dsp: OutputDsp::new(48_000),
             was_starved: false,
         };
         for start in (0..FFT_SIZE).step_by(BLOCK_FRAMES) {
@@ -533,7 +526,7 @@ mod tests {
                 valid_frames: BLOCK_FRAMES,
                 ..PcmBlock::default()
             };
-            for (index, stereo) in block.samples.chunks_exact_mut(2).enumerate() {
+            for (index, stereo) in block.samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let phase = (start + index) as f32 * std::f32::consts::TAU / 48_000.0;
                 let sample = 0.014
                     * ((phase * 210.0).sin() + (phase * 1170.0).sin() + (phase * 5070.0).sin());

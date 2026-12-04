@@ -7,6 +7,7 @@ pub mod icons;
 pub mod input;
 pub mod keymap;
 pub mod list_pane;
+pub(crate) mod lyrics_attachment;
 pub mod player_pane;
 mod playlists;
 mod sc_view;
@@ -113,6 +114,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         sc_view::draw_sc_auth_dialog(frame, app, area);
     } else if app.show_folder_picker {
         draw_folder_picker(frame, app, area);
+    } else if let Some(dialog) = &app.lyrics_attachment {
+        lyrics_attachment::draw(frame, dialog, area);
     } else if app.show_settings {
         settings::draw_settings_overlay(frame, app, area);
     } else if app.show_help {
@@ -272,7 +275,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         if tab == SourceTab::YouTube {
             Line::from("  F1–F4  Главная / Навигатор / Библиотека / Лайки")
         } else {
-            Line::from("  1 / 2 / 3         локальные / youtube / радио")
+            Line::from("  1–5               локальные / YouTube / радио / Яндекс / SoundCloud")
         },
         Line::from("  enter / 2×клик    воспроизвести выбранный трек"),
         Line::from("  space             пауза / продолжить"),
@@ -282,6 +285,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  ↑ / ↓  (j / k)    навигация по списку (и колесо мыши)"),
         Line::from("  / или .           поиск (esc — выход)"),
         Line::from("  F7                плейлисты и импорт из файла или Spotify"),
+        Line::from("  t                 добавить текст к локальному треку"),
         Line::from("  s / shift+s       сменить сортировку / направление"),
         Line::from("  z / r             перемешивание / повтор"),
         Line::from("  tab / f           сменить вид плеера"),

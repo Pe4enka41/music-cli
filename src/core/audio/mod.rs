@@ -5,6 +5,7 @@ pub mod shared;
 
 use crate::core::queue::QueueTransition;
 use crate::core::stream::http_source::HttpAudioError;
+pub mod eq;
 use crate::core::types::{
     AnalysisConsumer, AudioCommand, AudioEvent, OutputFormatInfo, OutputMode, Playable,
     PlaybackSnapshot, SourceFormatInfo, TrackId, TrackSource, TransportState,
@@ -496,6 +497,11 @@ fn run_control_loop(
                 }
                 AudioCommand::SetVolume(v) => {
                     pending_vol = Some(v.clamp(0.0, 1.0));
+                }
+                AudioCommand::SetEqualizer(settings) => {
+                    shared
+                        .eq_gains
+                        .store(settings.packed_gains(), Ordering::Relaxed);
                 }
                 AudioCommand::Seek {
                     target_ms,

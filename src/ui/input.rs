@@ -45,7 +45,11 @@ pub fn handle_event(app: &mut App, evt: Event) {
         }
         Event::Mouse(mouse) => handle_mouse(app, mouse),
         Event::Paste(text) => {
-            if let Some(crate::app::ytm_account::Dialog::Edit(form)) = &mut app.ytm.account.dialog {
+            if let Some(dialog) = &mut app.lyrics_attachment {
+                dialog.paste(&text);
+            } else if let Some(crate::app::ytm_account::Dialog::Edit(form)) =
+                &mut app.ytm.account.dialog
+            {
                 if let Some(field) = form.field() {
                     field.insert(&text);
                 }
@@ -57,7 +61,7 @@ pub fn handle_event(app: &mut App, evt: Event) {
                 &mut app.sc.auth_dialog
             {
                 input.insert(&text);
-            } else if let Some(edit) = app.settings.hotkey_edit.as_mut() {
+            } else if let Some(edit) = app.settings.edit.as_mut() {
                 edit.input.insert(&text);
             } else if app.show_folder_picker {
                 app.folder_input.insert(&text);
@@ -95,8 +99,13 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    if app.settings.hotkey_edit.is_some() {
-        settings::edit_hotkey(app, key);
+    if app.lyrics_attachment.is_some() {
+        super::lyrics_attachment::handle_key(app, key);
+        return;
+    }
+
+    if app.settings.edit.is_some() {
+        settings::handle_edit(app, key);
         return;
     }
 
@@ -182,6 +191,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     ),
                     KeyCode::Down | KeyCode::Char('j' | 'J') => settings::move_focus(app, 1, false),
                     KeyCode::Up | KeyCode::Char('k' | 'K') => settings::move_focus(app, -1, false),
+                    KeyCode::Left => settings::adjust_eq(app, -1),
+                    KeyCode::Right => settings::adjust_eq(app, 1),
                     _ => {}
                 }
             }
@@ -295,6 +306,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             app.hitboxes.invalidate();
         }
         KeyCode::Char('o') | KeyCode::Char('O') => app.open_settings(),
+        KeyCode::Char('t' | 'T') => app.open_lyrics_attachment(),
         KeyCode::Char('/' | '.') => {
             app.show_split();
             app.search_focused = true;
@@ -464,7 +476,7 @@ fn handle_sc_auth_key(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
-    if app.settings.hotkey_edit.is_some() {
+    if app.settings.edit.is_some() || app.lyrics_attachment.is_some() {
         return;
     }
     let point = Position::new(mouse.column, mouse.row);

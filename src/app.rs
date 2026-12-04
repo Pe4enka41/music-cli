@@ -34,6 +34,7 @@ use crate::core::types::{
 };
 use crate::core::ytm::model::YtmItem;
 use crate::core::ytm::worker::{CatalogRequest, CatalogResponse};
+use crate::core::{audio::eq::EqSettings, discord_rpc::DiscordPresence};
 use crate::ui::hitboxes::HitboxRegistry;
 use crate::ui::settings::SettingsState;
 use crate::ui::text_input::TextField;
@@ -87,7 +88,9 @@ pub struct App {
     pub lyrics_req_tx: Sender<LyricsRequest>,
     pub lyrics_res_rx: Receiver<LyricsLoaded>,
     pub loaded_lyrics_track: Option<TrackId>,
+    lyrics_revision: u64,
     pub lyrics_scroll: usize,
+    pub(crate) lyrics_attachment: Option<crate::ui::lyrics_attachment::Dialog>,
     pub view_mode: PlayerView,
     pub zen_hands: bool,
 
@@ -144,6 +147,7 @@ pub struct App {
     pub radio_busy: bool,
     pub radio_loaded_once: bool,
     pub stream_now_playing: Option<TrackMeta>,
+    discord: DiscordPresence,
 
     pub status_msg: Option<(String, Instant)>,
     pub audio_output_error: Option<String>,
@@ -184,6 +188,11 @@ impl App {
             config.output_mode,
         )?;
         let mut app = Self::with_audio(config, audio, AudioAnalyzer::new(analysis_cons, out_rate));
+        let _ = app
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetEqualizer(app.config.equalizer));
+        app.refresh_discord();
         app.terminal_compatibility = terminal_compatibility;
         app.library_startup = library_startup;
         app.ytm.capabilities.checking = app
@@ -274,7 +283,9 @@ impl App {
             lyrics_req_tx,
             lyrics_res_rx,
             loaded_lyrics_track: None,
+            lyrics_revision: 0,
             lyrics_scroll: 0,
+            lyrics_attachment: None,
             library_rx: crossbeam_channel::never(),
             scan_cancel: Arc::new(AtomicBool::new(false)),
             scanning: false,
@@ -314,6 +325,7 @@ impl App {
             radio_busy: false,
             radio_loaded_once: false,
             stream_now_playing: None,
+            discord: DiscordPresence::default(),
             status_msg: None,
             audio_output_error: None,
             background_diagnostics: Vec::new(),
@@ -619,31 +631,36 @@ impl App {
             }
         }
 
-        // Request lyrics whenever active track changes
-        if let Some(tid) = self.snapshot.track_id
-            && self.loaded_lyrics_track != Some(tid)
-        {
-            self.loaded_lyrics_track = Some(tid);
+        if self.loaded_lyrics_track != self.snapshot.track_id {
+            self.loaded_lyrics_track = self.snapshot.track_id;
             self.lyrics_scroll = 0;
+            self.lyrics_revision = self.lyrics_revision.wrapping_add(1);
             if let Some(meta) = self.current_track().cloned() {
-                self.lyrics = LyricsState::Loading { track_id: tid };
+                self.lyrics = LyricsState::Loading { track_id: meta.id };
                 let _ = self.lyrics_req_tx.try_send(LyricsRequest {
-                    track_id: tid,
+                    revision: self.lyrics_revision,
+                    track_id: meta.id,
                     source: meta.source,
                     artist: meta.artist,
                     title: meta.title,
                     album: meta.album,
                     duration_ms: meta.duration_ms,
                 });
+            } else {
+                self.lyrics = LyricsState::Idle;
             }
         }
 
         // Apply loaded lyrics only if they still match the current track
         while let Ok(loaded) = self.lyrics_res_rx.try_recv() {
-            if self.loaded_lyrics_track == Some(loaded.track_id) {
+            if self.loaded_lyrics_track == Some(loaded.track_id)
+                && self.lyrics_revision == loaded.revision
+            {
                 self.lyrics = loaded.state;
             }
         }
+        crate::ui::lyrics_attachment::poll(self);
+        self.discord.update(&self.snapshot, self.current_track());
 
         self.refresh_prefetch_near_eof();
         self.prefetch_mix();
@@ -833,6 +850,39 @@ impl App {
             || self.ym.auth_dialog.is_some()
             || self.sc.auth_dialog.is_some()
             || self.playlists.screen.is_some()
+            || self.lyrics_attachment.is_some()
+    }
+
+    pub(crate) fn open_lyrics_attachment(&mut self) {
+        let selected = (self.active_tab == SourceTab::Local && self.view_mode == PlayerView::Split)
+            .then(|| self.local_rows.get(self.selected_idx)?.track)
+            .flatten()
+            .and_then(|id| self.local_track(id));
+        let current = self
+            .current_track()
+            .filter(|track| matches!(track.source, TrackSource::Local(_)));
+        let Some(track) = selected.or(current) else {
+            self.set_status("Выбери локальный трек");
+            return;
+        };
+        let TrackSource::Local(path) = &track.source else {
+            return;
+        };
+        self.lyrics_attachment = Some(crate::ui::lyrics_attachment::Dialog::new(
+            track.id,
+            path.clone(),
+            track.title.clone(),
+        ));
+        self.hitboxes.invalidate();
+    }
+
+    pub(crate) fn apply_attached_lyrics(&mut self, track_id: TrackId, state: LyricsState) {
+        if self.snapshot.track_id == Some(track_id) {
+            self.loaded_lyrics_track = Some(track_id);
+            self.lyrics_revision = self.lyrics_revision.wrapping_add(1);
+            self.lyrics = state;
+            self.lyrics_scroll = 0;
+        }
     }
 
     pub fn scroll_lyrics(&mut self, delta: isize) {
@@ -1143,7 +1193,7 @@ impl App {
     }
 
     pub fn close_settings(&mut self) {
-        self.settings.hotkey_edit = None;
+        self.settings.edit = None;
         self.show_settings = false;
         self.hitboxes.invalidate();
     }
@@ -1311,7 +1361,46 @@ impl App {
         self.persist_config();
     }
 
+    pub fn apply_equalizer(&mut self, settings: EqSettings) {
+        if self
+            .audio
+            .cmd_tx
+            .try_send(AudioCommand::SetEqualizer(settings))
+            .is_ok()
+        {
+            self.config.equalizer = settings;
+            self.persist_config();
+        } else {
+            self.set_status("Не удалось применить эквалайзер");
+        }
+    }
+
+    fn refresh_discord(&mut self) {
+        self.discord.configure(
+            self.config.discord_rpc_enabled,
+            &self.config.discord_rpc_client_id,
+        );
+    }
+
+    pub fn toggle_discord(&mut self) {
+        self.config.discord_rpc_enabled = !self.config.discord_rpc_enabled;
+        self.refresh_discord();
+        self.persist_config();
+    }
+
+    pub fn set_discord_client_id(&mut self, input: &str) -> Result<(), &'static str> {
+        let id = input.trim();
+        if !id.is_empty() && !crate::core::discord_rpc::valid_client_id(id) {
+            return Err("Application ID должен состоять из цифр");
+        }
+        self.config.discord_rpc_client_id = id.to_owned();
+        self.refresh_discord();
+        self.persist_config();
+        Ok(())
+    }
+
     pub fn shutdown(&mut self) -> Option<&str> {
+        self.discord.shutdown();
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.cancel_ytm_download();
         self.transport = transport::Transport::default();

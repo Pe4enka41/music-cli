@@ -1,6 +1,7 @@
 pub mod art;
 pub mod audio;
 pub mod diagnostics;
+pub mod discord_rpc;
 pub mod fft;
 pub mod library;
 pub mod lyrics;
