@@ -8,6 +8,7 @@ pub mod input;
 pub mod keymap;
 pub mod list_pane;
 pub mod player_pane;
+mod playlists;
 pub mod settings;
 pub mod terminal_graphics;
 pub mod text_input;
@@ -110,6 +111,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         settings::draw_settings_overlay(frame, app, area);
     } else if app.show_help {
         draw_help_overlay(frame, area, app.active_tab);
+    } else if app.playlists.screen.is_some() {
+        playlists::draw(frame, app, area);
     }
     if app.compatibility_mode() {
         appearance::apply_compatibility(frame.buffer_mut());
@@ -158,6 +161,18 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.width >= 35_u16.saturating_add(width) {
         let rect = Rect::new(area.right() - width, area.y, width, area.height);
         frame.render_widget(Paragraph::new(count).style(dim), rect);
+    }
+    let label = if app.playlists.job.is_some() {
+        "F7 импорт…"
+    } else {
+        "F7 плейлисты"
+    };
+    let label_width = icons::cells(label);
+    if area.width >= 37 + label_width + width {
+        let rect = Rect::new(area.x + 35, area.y, label_width, 1);
+        frame.render_widget(Paragraph::new(label).style(dim), rect);
+        app.hitboxes
+            .add(rect, HitAction::Playlists(playlists::Action::Toggle));
     }
 }
 
@@ -254,6 +269,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  - / +  ([ / ])    громкость −5% / +5%"),
         Line::from("  ↑ / ↓  (j / k)    навигация по списку (и колесо мыши)"),
         Line::from("  / или .           поиск (esc — выход)"),
+        Line::from("  F7                плейлисты и импорт из файла или Spotify"),
         Line::from("  s / shift+s       сменить сортировку / направление"),
         Line::from("  z / r             перемешивание / повтор"),
         Line::from("  tab / f           сменить вид плеера"),

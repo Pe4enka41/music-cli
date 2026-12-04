@@ -131,9 +131,9 @@ impl App {
             resume_ms: None,
         };
         match &entry.source {
-            QueueSource::Local => {
+            QueueSource::Local | QueueSource::ImportedLocal(_) => {
                 self.select_track_in_list(entry.track_id);
-                if let Some(playable) = self.local_track(entry.track_id).map(Playable::from) {
+                if let Some(playable) = self.queued_local(&entry).map(Playable::from) {
                     self.send_playable(&entry, playable, intent);
                 }
             }
@@ -152,6 +152,14 @@ impl App {
             }
         }
         self.prefetch_mix();
+    }
+
+    fn queued_local<'a>(&'a self, entry: &'a QueueEntry) -> Option<&'a TrackMeta> {
+        match &entry.source {
+            QueueSource::Local => self.local_track(entry.track_id),
+            QueueSource::ImportedLocal(meta) => Some(meta),
+            _ => None,
+        }
     }
 
     fn resolve_key(&mut self, entry_id: QueueEntryId) -> ResolveKey {
@@ -222,6 +230,7 @@ impl App {
             title: item.title,
             artist: item.artist,
             album: "YouTube Music".into(),
+            year: None,
             album_artist: None,
             track_number: None,
             disc_number: None,
@@ -415,17 +424,18 @@ impl App {
         let next = self.queue.next(self.config.repeat, true);
         let entry = next.and_then(|pos| self.queue.entry(pos)).cloned();
         match entry {
-            Some(QueueEntry {
-                track_id,
-                source: QueueSource::Local,
-                ..
-            }) => {
+            Some(
+                entry @ QueueEntry {
+                    source: QueueSource::Local | QueueSource::ImportedLocal(_),
+                    ..
+                },
+            ) => {
                 if self.transport.primed.is_some_and(|primed| {
                     next.and_then(|pos| self.queue.transition(pos, primed.token)) == Some(primed)
                 }) {
                     return;
                 }
-                let playable = self.local_track(track_id).map(Playable::from);
+                let playable = self.queued_local(&entry).map(Playable::from);
                 let token = self.alloc_req();
                 let transition = next.and_then(|pos| self.queue.transition(pos, token));
                 self.transport.primed = transition;

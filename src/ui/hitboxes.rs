@@ -30,6 +30,7 @@ pub enum HitAction {
     LocalTab(LocalView),
     LocalBreadcrumb(usize),
     PlayFolder,
+    Playlists(crate::ui::playlists::Action),
     Search,
     YtmWave,
     YtmCollections,

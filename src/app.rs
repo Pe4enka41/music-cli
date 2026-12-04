@@ -1,5 +1,6 @@
 mod background;
 pub mod local;
+pub mod playlists;
 mod transport;
 pub mod ytm;
 pub mod ytm_account;
@@ -98,6 +99,7 @@ pub struct App {
     pub visible_ids: Vec<TrackId>,
     pub local_rows: Vec<LocalRow>,
     pub local: LocalState,
+    pub playlists: playlists::PlaylistState,
     pub selected_idx: usize,
     pub list_scroll: usize,
 
@@ -181,6 +183,9 @@ impl App {
         app.config_save_error = config_error;
         app.local.download_dir = Some(crate::config::app_data_dir().join("downloads"));
         app.local.cache_path = Some(library_cache_path());
+        app.playlists = playlists::PlaylistState::load(
+            crate::config::app_data_dir().join("imported-playlists.json"),
+        );
         app.restore_ytm_account();
         app.initialize_active_tab();
         Ok(app)
@@ -231,6 +236,7 @@ impl App {
             active_tab: config.active_tab,
             view_mode: Self::configured_view(&config),
             local: LocalState::new(config.local_view),
+            playlists: playlists::PlaylistState::default(),
             ytm: YtmState::new(config.ytm_player_view),
             config,
             config_save_error: None,
@@ -363,6 +369,12 @@ impl App {
         if let Some(local) = self.local_track(tid) {
             return Some(local);
         }
+        if let Some(entry) = self.queue.current()
+            && entry.track_id == tid
+            && let crate::core::queue::QueueSource::ImportedLocal(meta) = &entry.source
+        {
+            return Some(meta);
+        }
         if let Some(ref stream) = self.stream_now_playing
             && stream.id == tid
         {
@@ -376,6 +388,7 @@ impl App {
             self.finish_library_startup(startup);
         }
         self.handle_ytm_account();
+        self.poll_playlist_import();
         self.snapshot = self.audio.snapshot();
         self.refresh_pause_request();
         while let Ok(response) = self.catalog_rx.try_recv() {
@@ -411,7 +424,12 @@ impl App {
                                 self.set_status(format!("Файл уже есть · {}", file.path.display()))
                             }
                             Ok(file) => {
-                                self.set_status(format!("Скачано · {}", file.path.display()))
+                                let message = if file.cover_missing {
+                                    "Скачано без обложки"
+                                } else {
+                                    "Скачано"
+                                };
+                                self.set_status(format!("{message} · {}", file.path.display()))
                             }
                             Err(message) => self.set_status(message),
                         }
@@ -790,6 +808,7 @@ impl App {
             || self.show_folder_picker
             || self.show_help
             || self.ytm.account.dialog.is_some()
+            || self.playlists.screen.is_some()
     }
 
     pub fn scroll_lyrics(&mut self, delta: isize) {
@@ -945,6 +964,7 @@ impl App {
                         title: st.name.clone(),
                         artist: format!("RADIO · {}", st.country),
                         album: "Radio".to_string(),
+                        year: None,
                         album_artist: None,
                         track_number: None,
                         disc_number: None,

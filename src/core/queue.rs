@@ -2,6 +2,7 @@ use crate::core::types::{RepeatMode, RequestId, TrackId, TrackMeta, YtTrackItem}
 use crate::core::ytm::model::{BrowseTarget, Continuation};
 use rand::seq::SliceRandom;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueEntryId(u64);
@@ -15,6 +16,7 @@ impl QueueEntryId {
 #[derive(Clone, Debug)]
 pub enum QueueSource {
     Local,
+    ImportedLocal(Arc<TrackMeta>),
     Ytm(YtTrackItem),
     Radio(Box<TrackMeta>),
 }

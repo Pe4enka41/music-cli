@@ -53,6 +53,9 @@ pub fn handle_event(app: &mut App, evt: Event) {
                 edit.input.insert(&text);
             } else if app.show_folder_picker {
                 app.folder_input.insert(&text);
+            } else if app.playlists.screen == Some(crate::app::playlists::Screen::Input) {
+                app.playlists.input.insert(&text);
+                app.playlists.message = None;
             } else if app.search_focused && !app.has_modal() {
                 app.search_field_mut().insert(&text);
                 refresh_local_search(app);
@@ -166,6 +169,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.playlists.screen.is_some() {
+        super::playlists::handle_key(app, key);
+        return;
+    }
+
     let code = command_key(key);
     if app.search_focused {
         if app.search_field_mut().handle_key(key) {
@@ -187,6 +195,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             app.show_help = false;
             app.hitboxes.invalidate();
         }
+        return;
+    }
+
+    if code == KeyCode::F(7) {
+        app.toggle_playlists();
         return;
     }
 
@@ -374,6 +387,11 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             app.hitboxes.invalidate();
             return;
         }
+        if app.playlists.screen.is_some() && !app.show_folder_picker {
+            app.playlists.move_selection(scroll * 3);
+            app.hitboxes.invalidate();
+            return;
+        }
         if let Some(target) = target
             && matches!(
                 target.action,
@@ -426,6 +444,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             HitAction::LocalTab(view) => app.switch_local_view(view),
             HitAction::LocalBreadcrumb(depth) => app.go_to_local_depth(depth),
             HitAction::PlayFolder => app.play_local_folder(),
+            HitAction::Playlists(action) => super::playlists::activate(app, action),
             HitAction::Search => app.search_focused = true,
             HitAction::YtmWave => app.ytm_play_wave(),
             HitAction::YtmCollections => app.open_ytm_collections(),
@@ -1014,7 +1033,7 @@ mod local_tests {
         );
 
         let selection = app.selected_idx;
-        for key in 6..=9 {
+        for key in [6, 8, 9] {
             press(&mut app, KeyCode::F(key));
             assert_eq!(app.selected_idx, selection);
             assert_eq!(app.visible_ids, [one_id, one_id, two_id]);

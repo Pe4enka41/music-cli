@@ -508,7 +508,7 @@ fn load_http_picture(url: &str) -> Option<DynamicImage> {
     image::load_from_memory(&bytes).ok()
 }
 
-pub(super) fn load_embedded_picture(path: &Path) -> Option<DynamicImage> {
+pub(crate) fn load_embedded_picture(path: &Path) -> Option<DynamicImage> {
     let tagged = Probe::open(path).ok()?.read().ok()?;
     for tag in tagged.tags() {
         if let Some(pic) = tag

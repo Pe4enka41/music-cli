@@ -657,6 +657,7 @@ mod tests {
                 result: Ok(DownloadedFile {
                     path: path.canonicalize().unwrap(),
                     already_present,
+                    cover_missing: false,
                 }),
             })
             .unwrap();

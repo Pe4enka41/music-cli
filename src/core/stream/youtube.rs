@@ -1,3 +1,5 @@
+use super::{download_tags, opus_remux};
+use crate::core::library::{is_supported_audio, regular_file};
 use crate::core::queue::ResolveKey;
 use crate::core::stream::http_source::signed_expiry;
 use crate::core::stream::radio::search_radio_stations;
@@ -6,10 +8,10 @@ use crate::core::stream::youtube_helper::{
 };
 use crate::core::types::{RadioStation, TrackSource, YtTrackItem};
 use crate::core::ytm::model::YtmCapabilities;
-use crate::core::ytm::{innertube, model::valid_video_id, session::Session};
+use crate::core::ytm::{innertube, model::valid_video_id, secrets::PrivateDir, session::Session};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +57,7 @@ pub enum StreamResult {
 pub struct DownloadedFile {
     pub path: PathBuf,
     pub already_present: bool,
+    pub cover_missing: bool,
 }
 
 fn helper_capabilities(managed_only: bool) -> YtmCapabilities {
@@ -457,6 +460,9 @@ fn yt_download(
         return Err(HelperError::Cancelled.message().into());
     }
     let dest_dir = prepare_destination(dest_dir).map_err(|_| HelperError::Destination.message())?;
+    if let Some(file) = existing_download(&dest_dir, &item.id) {
+        return Ok(file);
+    }
     let probe_deadline = Instant::now() + Duration::from_secs(8);
     let helper = find_yt_dlp(probe_deadline, cancelled)
         .map_err(HelperError::message)?
@@ -473,10 +479,33 @@ fn yt_download(
 
 fn prepare_destination(dest_dir: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dest_dir)?;
-    let dir = crate::core::ytm::secrets::PrivateDir::in_directory(dest_dir)?;
+    let dir = PrivateDir::in_directory(dest_dir)?;
     crate::core::ytm::secrets::write_private(&dir.path(), b"")?;
     dir.close()?;
     dest_dir.canonicalize()
+}
+
+fn existing_download(dest_dir: &Path, id: &str) -> Option<DownloadedFile> {
+    let suffix = format!(" [{id}]");
+    let path = dest_dir
+        .read_dir()
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|entry| {
+            let path = entry.path();
+            (path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(&suffix))
+                && is_supported_audio(&path)
+                && regular_file(&path))
+            .then_some(path)
+        })?;
+    Some(DownloadedFile {
+        path,
+        already_present: true,
+        cover_missing: false,
+    })
 }
 
 fn download_with_helper(
@@ -488,41 +517,73 @@ fn download_with_helper(
     cancelled: &impl Fn() -> bool,
 ) -> Result<DownloadedFile, String> {
     let destination_error = || HelperError::Destination.message();
-    let existing = dest_dir
-        .read_dir()
-        .and_then(|entries| {
-            entries
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect::<std::io::Result<HashSet<_>>>()
-        })
-        .map_err(|_| destination_error())?;
-    let path = dest_dir.to_str().ok_or_else(destination_error)?;
+    let staging = PrivateDir::in_directory(dest_dir).map_err(|_| destination_error())?;
+    let path = staging.directory().to_str().ok_or_else(destination_error)?;
     let output_path = format!("home:{path}");
     let url = format!("https://music.youtube.com/watch?v={}", item.id);
     let args = [
         "--no-overwrites",
         "--no-simulate",
         "--print",
-        "after_move:%(filepath)j",
+        download_tags::PRINT,
         "-f",
-        "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "bestaudio[ext=m4a]/bestaudio[ext=webm][acodec=opus]/bestaudio[ext=opus]/bestaudio[ext=ogg]/bestaudio[ext=mp3]/bestaudio[ext=flac]",
         "-P",
         &output_path,
         "-o",
-        "%(uploader)s - %(title)s.%(ext)s",
+        "%(uploader).60B - %(title).110B [%(id)s].%(ext)s",
         &url,
     ];
 
     let output = run_yt_dlp_with_auth(helper, &args, session, deadline, cancelled)?;
-    let path: PathBuf = serde_json::from_slice(&output.stdout).map_err(|_| destination_error())?;
-    let path = path.canonicalize().map_err(|_| destination_error())?;
-    if path.parent() != Some(dest_dir) || !path.is_file() {
+    let info: download_tags::DownloadInfo = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "yt-dlp не вернул метаданные скачанного файла")?;
+    if !regular_file(&info.filepath) {
         return Err(destination_error().into());
     }
-    let already_present = path.file_name().is_some_and(|name| existing.contains(name));
+    let mut temporary = info
+        .filepath
+        .canonicalize()
+        .map_err(|_| destination_error())?;
+    let staging_path = staging
+        .directory()
+        .canonicalize()
+        .map_err(|_| destination_error())?;
+    if temporary.parent() != Some(staging_path.as_path()) {
+        return Err(destination_error().into());
+    }
+    if temporary
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("webm"))
+    {
+        let opus = temporary.with_extension("opus");
+        opus_remux::webm_to_ogg(&temporary, &opus, cancelled).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                HelperError::Cancelled.message()
+            } else {
+                "Не удалось преобразовать контейнер WebM Opus"
+            }
+        })?;
+        temporary = opus;
+    }
+    let cover_missing = !info.write_to(&temporary, item, cancelled)?;
+    let path = dest_dir.join(temporary.file_name().ok_or_else(destination_error)?);
+    let _lock = crate::config::lock_atomic_write(&dest_dir.join(".music-cli-downloads"))
+        .map_err(|_| destination_error())?;
+    if cancelled() {
+        return Err(HelperError::Cancelled.message().into());
+    }
+    if let Some(file) = existing_download(dest_dir, &item.id) {
+        return Ok(file);
+    }
+    if path.symlink_metadata().is_ok() {
+        return Err(destination_error().into());
+    }
+    std::fs::rename(temporary, &path).map_err(|_| destination_error())?;
     Ok(DownloadedFile {
         path,
-        already_present,
+        already_present: false,
+        cover_missing,
     })
 }
 

@@ -124,10 +124,7 @@ impl ThumbnailLoader {
             return Vec::new();
         }
         let (wake, shared) = self.worker.get_or_insert_with(|| {
-            let agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(3)))
-                .build()
-                .new_agent();
+            let agent = agent();
             spawn(move |key| download(&agent, &key.url).and_then(|bytes| decode(&bytes, key.side)))
         });
         let mut state = shared.lock().unwrap();
@@ -181,8 +178,20 @@ fn spawn(
     (wake, state)
 }
 
-fn download(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
-    if url.len() > 8192 || url::Url::parse(url).ok()?.scheme() != "https" {
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3)))
+        .https_only(true)
+        .build()
+        .new_agent()
+}
+
+pub(crate) fn download(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
+    if url.len() > 8192 {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
     let mut response = agent.get(url).call().ok()?;
@@ -197,6 +206,17 @@ fn download(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
 }
 
 fn decode(bytes: &[u8], side: u16) -> Option<Thumbnail> {
+    let image = decode_image(bytes)?;
+    let rgba = thumbnail_raster(&image, u32::from(side) * 12);
+    let symbols = thumbnail_raster(&image, side.into());
+    Some(Thumbnail {
+        id: 0,
+        half_blocks: square_half_blocks(&symbols),
+        rgba: Arc::new(rgba),
+    })
+}
+
+pub(crate) fn decode_image(bytes: &[u8]) -> Option<image::DynamicImage> {
     if bytes.len() as u64 > MAX_BYTES {
         return None;
     }
@@ -208,14 +228,7 @@ fn decode(bytes: &[u8], side: u16) -> Option<Thumbnail> {
     limits.max_image_height = Some(2_048);
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
-    let rgba = thumbnail_raster(&image, u32::from(side) * 12);
-    let symbols = thumbnail_raster(&image, side.into());
-    Some(Thumbnail {
-        id: 0,
-        half_blocks: square_half_blocks(&symbols),
-        rgba: Arc::new(rgba),
-    })
+    reader.decode().ok()
 }
 
 #[cfg(test)]

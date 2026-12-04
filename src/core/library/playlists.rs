@@ -16,6 +16,7 @@ pub struct PlaylistEntry {
     pub id: EntryId,
     pub source: EntrySource,
     pub title: Option<String>,
+    pub duration_ms: Option<u64>,
 }
 
 impl PlaylistEntry {
@@ -45,23 +46,39 @@ pub fn is_playlist(path: &Path) -> bool {
 }
 
 pub fn import(path: &Path) -> io::Result<Vec<PlaylistEntry>> {
+    parse(path, &fs::read_to_string(path)?)
+}
+
+pub(super) fn parse(path: &Path, raw: &str) -> io::Result<Vec<PlaylistEntry>> {
     let path = std::path::absolute(path)?;
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let raw = fs::read_to_string(&path)?;
-    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut entries = Vec::new();
     let mut title = None;
+    let mut duration_ms = None;
     for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
         if let Some(info) = line.strip_prefix("#EXTINF:") {
-            title = info
+            (duration_ms, title) = info
                 .split_once(',')
-                .map(|(_, title)| sanitize_text(title))
-                .filter(|s| !s.is_empty());
+                .map_or((None, None), |(seconds, label)| {
+                    let duration = seconds
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok())
+                        .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+                    let label = sanitize_text(label);
+                    (
+                        duration.filter(|&ms| ms > 0),
+                        (!label.is_empty()).then_some(label),
+                    )
+                });
         } else if !line.starts_with('#') {
             entries.push(PlaylistEntry {
                 id: entries.len() as EntryId + 1,
                 source: entry_source(parent, line),
                 title: title.take(),
+                duration_ms: duration_ms.take(),
             });
         }
     }
