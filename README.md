@@ -57,6 +57,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CommandName m
 
 [Подпись Windows, проверка SHA-256 и доступ к cookies](docs/SECURITY.md)
 
+## Android
+
+На Android 8.0 и новее доступно отдельное приложение с локальной медиатекой, поиском в YouTube Music и фоновым воспроизведением. APK публикуется как `music-cli-android.apk` вместе с `SHA256SUMS`. [GitHub Releases](https://github.com/noobsera13-hash/music-cli/releases) · [Сборка и разрешения](android/README.md)
+
+## Запуск в терминале
+
 После установки открывай любой терминал и пиши:
 
 ```sh
