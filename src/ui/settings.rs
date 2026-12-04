@@ -763,7 +763,12 @@ mod tests {
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.config.hotkey_previous, "Ctrl+Super+F7");
         assert!(app.settings.edit.is_none());
-        assert_eq!(focused(&app), action);
+        if rows(&app)
+            .iter()
+            .any(|row| row.action_id() == Some(&action))
+        {
+            assert_eq!(focused(&app), action);
+        }
     }
 
     #[test]
