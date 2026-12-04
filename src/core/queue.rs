@@ -1,4 +1,6 @@
+use crate::core::sc::model::ScTrackItem;
 use crate::core::types::{RepeatMode, RequestId, TrackId, TrackMeta, YtTrackItem};
+use crate::core::ym::model::YmTrackItem;
 use crate::core::ytm::model::{BrowseTarget, Continuation};
 use rand::seq::SliceRandom;
 use std::hash::{Hash, Hasher};
@@ -18,6 +20,8 @@ pub enum QueueSource {
     Local,
     ImportedLocal(Arc<TrackMeta>),
     Ytm(YtTrackItem),
+    Yandex(YmTrackItem),
+    SoundCloud(ScTrackItem),
     Radio(Box<TrackMeta>),
 }
 

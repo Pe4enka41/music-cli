@@ -418,6 +418,12 @@ pub enum SourceTab {
     Local,
     YouTube,
     Radio,
+    Yandex,
+    SoundCloud,
+}
+
+impl SourceTab {
+    pub const COUNT: usize = 5;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -22,6 +22,8 @@ impl App {
                 .is_some_and(|row| row.track.is_some()),
             SourceTab::Radio => self.radio_stations.get(self.radio_selected).is_some(),
             SourceTab::YouTube => matches!(self.ytm.selected(), Some(YtmItem::Track { .. })),
+            SourceTab::Yandex => self.ym.visible_len() > 0,
+            SourceTab::SoundCloud => self.sc.visible_len() > 0,
         };
         Snapshot {
             track_id: entry.map(|entry| entry.id.media_track_id()),

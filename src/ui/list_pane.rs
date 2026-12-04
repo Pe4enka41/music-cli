@@ -35,6 +35,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::Local => draw_local(frame, app, chunks[2]),
         SourceTab::YouTube => unreachable!(),
         SourceTab::Radio => draw_radio_list(frame, app, chunks[2]),
+        SourceTab::Yandex => super::ym_view::draw_ym_list(frame, app, chunks[2]),
+        SourceTab::SoundCloud => super::sc_view::draw_sc_list(frame, app, chunks[2]),
     }
 }
 
@@ -47,6 +49,8 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
         SourceTab::YouTube => unreachable!(),
         SourceTab::Radio => "enter: играть · b: ★".to_string(),
+        SourceTab::Yandex => "L: вход · F1-F4 · enter".to_string(),
+        SourceTab::SoundCloud => "L: вход · F1-F3 · enter".to_string(),
     };
     let right_w = cells(&right_hint).saturating_add(1);
 
@@ -64,6 +68,8 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::Local => "/ поиск в списке...",
         SourceTab::YouTube => "/ поиск youtube или ссылка + enter...",
         SourceTab::Radio => "/ поиск радио (жанр / url) + enter...",
+        SourceTab::Yandex => "/ поиск в Яндекс Музыке + enter...",
+        SourceTab::SoundCloud => "/ поиск SoundCloud или ссылка + enter...",
     };
 
     let field = app.search_field();

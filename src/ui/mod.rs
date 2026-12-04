@@ -9,9 +9,11 @@ pub mod keymap;
 pub mod list_pane;
 pub mod player_pane;
 mod playlists;
+mod sc_view;
 pub mod settings;
 pub mod terminal_graphics;
 pub mod text_input;
+mod ym_view;
 mod ytm_account;
 mod ytm_view;
 pub mod zen_view;
@@ -105,6 +107,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if app.ytm.account.dialog.is_some() {
         ytm_account::draw(frame, app, area);
+    } else if app.ym.auth_dialog.is_some() {
+        ym_view::draw_ym_auth_dialog(frame, app, area);
+    } else if app.sc.auth_dialog.is_some() {
+        sc_view::draw_sc_auth_dialog(frame, app, area);
     } else if app.show_folder_picker {
         draw_folder_picker(frame, app, area);
     } else if app.show_settings {
@@ -125,6 +131,8 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         (SourceTab::Local, "1 локальные", 0),
         (SourceTab::YouTube, "2 youtube", 14),
         (SourceTab::Radio, "3 радио", 26),
+        (SourceTab::Yandex, "4 яндекс", 36),
+        (SourceTab::SoundCloud, "5 soundcloud", 47),
     ];
     for (tab, label, offset) in tabs {
         let rect = Rect::new(
@@ -156,6 +164,10 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::YouTube => app.ytm.current.grid_len().to_string(),
         SourceTab::Radio if app.radio_busy => "Загрузка…".into(),
         SourceTab::Radio => app.radio_stations.len().to_string(),
+        SourceTab::Yandex if app.ym.is_busy() => "Загрузка…".into(),
+        SourceTab::Yandex => app.ym.visible_len().to_string(),
+        SourceTab::SoundCloud if app.sc.is_busy() => "Загрузка…".into(),
+        SourceTab::SoundCloud => app.sc.visible_len().to_string(),
     };
     let width = icons::cells(&count);
     if area.width >= 35_u16.saturating_add(width) {

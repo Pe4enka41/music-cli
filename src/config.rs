@@ -31,7 +31,7 @@ pub struct AppConfig {
     pub visualizer_mode: VisualizerMode,
     pub zen_layout: ZenLayout,
     pub active_tab: SourceTab,
-    pub tab_views: [PlayerView; 3],
+    pub tab_views: [PlayerView; SourceTab::COUNT],
     pub local_view: LocalView,
     pub ytm_player_view: bool,
     pub zen_hands: bool,
@@ -137,7 +137,7 @@ impl Default for AppConfig {
             visualizer_mode: VisualizerMode::Bars,
             zen_layout: ZenLayout::CoverLyrics,
             active_tab: SourceTab::Local,
-            tab_views: [PlayerView::Split; 3],
+            tab_views: [PlayerView::Split; SourceTab::COUNT],
             local_view: LocalView::Tracks,
             ytm_player_view: false,
             zen_hands: false,
@@ -724,7 +724,13 @@ mod tests {
         assert!(config.ytm_save_session);
         assert_eq!(
             config.tab_views,
-            [PlayerView::CoverOnly, PlayerView::Split, PlayerView::Split]
+            [
+                PlayerView::CoverOnly,
+                PlayerView::Split,
+                PlayerView::Split,
+                PlayerView::Split,
+                PlayerView::Split,
+            ]
         );
         let serialized = serde_json::to_value(&config).unwrap();
         assert_eq!(serialized["future_setting"]["enabled"], true);

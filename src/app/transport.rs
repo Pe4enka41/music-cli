@@ -11,9 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 const PREFETCH_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy)]
-struct OpenIntent {
-    autoplay: bool,
-    resume_ms: Option<u64>,
+pub(super) struct OpenIntent {
+    pub(super) autoplay: bool,
+    pub(super) resume_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -98,7 +98,12 @@ impl App {
         });
     }
 
-    fn send_playable(&mut self, entry: &QueueEntry, playable: Playable, intent: OpenIntent) {
+    pub(super) fn send_playable(
+        &mut self,
+        entry: &QueueEntry,
+        playable: Playable,
+        intent: OpenIntent,
+    ) {
         let request_id = self.alloc_req();
         self.transport.active_open = Some((request_id, entry.id));
         self.transport.pause_requested = (!intent.autoplay).then_some(true);
@@ -149,6 +154,12 @@ impl App {
                 } else {
                     self.resolve_current(&entry, intent);
                 }
+            }
+            QueueSource::Yandex(item) => {
+                self.resolve_ym_current(entry.id, item, intent);
+            }
+            QueueSource::SoundCloud(item) => {
+                self.resolve_sc_current(entry.id, item, intent);
             }
         }
         self.prefetch_mix();

@@ -6,6 +6,8 @@ pub mod library;
 pub mod lyrics;
 pub mod media_controls;
 pub mod queue;
+pub mod sc;
 pub mod stream;
 pub mod types;
+pub mod ym;
 pub mod ytm;

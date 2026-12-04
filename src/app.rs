@@ -1,12 +1,16 @@
 mod background;
 pub mod local;
 pub mod playlists;
+pub mod sc;
 mod transport;
+pub mod ym;
 pub mod ytm;
 pub mod ytm_account;
 
 use self::local::{LocalRow, LocalState};
+use self::sc::ScState;
 use self::transport::Transport;
+use self::ym::YmState;
 use self::ytm::YtmState;
 use crate::config::{
     AppConfig, LibraryOrigin, StartupLibrary, library_cache_path, load_config, normalize_roots,
@@ -106,6 +110,12 @@ pub struct App {
     pub queue: QueueState,
     transport: Transport,
     pub ytm: YtmState,
+    pub ym: YmState,
+    ym_req_tx: Sender<crate::core::ym::worker::YmRequest>,
+    ym_res_rx: Receiver<crate::core::ym::worker::YmResponse>,
+    pub sc: ScState,
+    sc_req_tx: Sender<crate::core::sc::worker::ScRequest>,
+    sc_res_rx: Receiver<crate::core::sc::worker::ScResponse>,
     catalog_tx: Sender<CatalogRequest>,
     catalog_rx: Receiver<CatalogResponse>,
     resolve_tx: Sender<ResolveRequest>,
@@ -227,6 +237,10 @@ impl App {
         let (lyrics_req_tx, lyrics_res_rx) = spawn_lyrics_worker();
         let (stream_req_tx, stream_res_rx) = spawn_stream_worker();
         let (catalog_tx, catalog_rx) = crate::core::ytm::worker::spawn();
+        let (ym_req_tx, ym_res_rx) =
+            crate::core::ym::worker::spawn_ym_worker(crate::config::app_data_dir());
+        let (sc_req_tx, sc_res_rx) =
+            crate::core::sc::worker::spawn_sc_worker(crate::config::app_data_dir());
         let (resolve_results, resolve_rx) = crossbeam_channel::bounded(16);
         let resolve_tx = spawn_resolver("ytm-resolve", resolve_results.clone());
         let prefetch_tx = spawn_resolver("ytm-prefetch", resolve_results);
@@ -238,6 +252,12 @@ impl App {
             local: LocalState::new(config.local_view),
             playlists: playlists::PlaylistState::default(),
             ytm: YtmState::new(config.ytm_player_view),
+            ym: YmState::default(),
+            ym_req_tx,
+            ym_res_rx,
+            sc: ScState::default(),
+            sc_req_tx,
+            sc_res_rx,
             config,
             config_save_error: None,
             audio,
@@ -388,6 +408,8 @@ impl App {
             self.finish_library_startup(startup);
         }
         self.handle_ytm_account();
+        self.poll_ym();
+        self.poll_sc();
         self.poll_playlist_import();
         self.snapshot = self.audio.snapshot();
         self.refresh_pause_request();
@@ -808,6 +830,8 @@ impl App {
             || self.show_folder_picker
             || self.show_help
             || self.ytm.account.dialog.is_some()
+            || self.ym.auth_dialog.is_some()
+            || self.sc.auth_dialog.is_some()
             || self.playlists.screen.is_some()
     }
 
@@ -885,6 +909,8 @@ impl App {
             SourceTab::Local => self.local.search(),
             SourceTab::YouTube => &self.ytm.search,
             SourceTab::Radio => &self.radio_search,
+            SourceTab::Yandex => &self.ym.search,
+            SourceTab::SoundCloud => &self.sc.search,
         }
     }
 
@@ -893,6 +919,8 @@ impl App {
             SourceTab::Local => self.local.search_mut(),
             SourceTab::YouTube => &mut self.ytm.search,
             SourceTab::Radio => &mut self.radio_search,
+            SourceTab::Yandex => &mut self.ym.search,
+            SourceTab::SoundCloud => &mut self.sc.search,
         }
     }
 
@@ -929,6 +957,12 @@ impl App {
                 })
                 .is_ok();
         }
+        if self.active_tab == SourceTab::Yandex {
+            self.init_ym_tab();
+        }
+        if self.active_tab == SourceTab::SoundCloud {
+            self.init_sc_tab();
+        }
     }
 
     pub fn submit_search(&mut self) {
@@ -943,6 +977,8 @@ impl App {
                     .stream_req_tx
                     .try_send(StreamRequest::RadioSearch { query: q });
             }
+            SourceTab::Yandex => self.submit_ym_search(),
+            SourceTab::SoundCloud => self.submit_sc_search(),
         }
     }
 
@@ -994,6 +1030,8 @@ impl App {
                     );
                 }
             }
+            SourceTab::Yandex => self.ym_activate(),
+            SourceTab::SoundCloud => self.sc_activate(),
         }
     }
 
@@ -1229,6 +1267,8 @@ impl App {
                         (self.radio_selected as isize + delta).clamp(0, max_i as isize) as usize;
                 }
             }
+            SourceTab::Yandex => self.move_ym_selection(delta),
+            SourceTab::SoundCloud => self.move_sc_selection(delta),
         }
     }
 
@@ -1247,6 +1287,20 @@ impl App {
                 if idx < self.radio_stations.len() {
                     self.radio_selected = idx;
                     self.play_current_tab_selection();
+                }
+            }
+            SourceTab::Yandex => {
+                let idx = self.ym.scroll + row;
+                if idx < self.ym.visible_len() {
+                    self.ym.selected = idx;
+                    self.ym_activate();
+                }
+            }
+            SourceTab::SoundCloud => {
+                let idx = self.sc.scroll + row;
+                if idx < self.sc.visible_len() {
+                    self.sc.selected = idx;
+                    self.sc_activate();
                 }
             }
         }
