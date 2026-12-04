@@ -239,8 +239,10 @@ fn rows(app: &App) -> Vec<Row> {
     }
 
     rows.push(Row::section("YouTube Music и авторизация"));
-    if app.ytm.capabilities.helper {
-        rows.push(Row::info("helper", "yt-dlp · найден"));
+    if app.ytm.capabilities.checking {
+        rows.push(Row::info("helper", "yt-dlp · проверяю запуск…"));
+    } else if let Some(version) = &app.ytm.capabilities.helper_version {
+        rows.push(Row::info("helper", format!("yt-dlp · {version}")));
     } else {
         let mut row = Row::action(
             SettingsAction::InstallHelper,
@@ -258,11 +260,27 @@ fn rows(app: &App) -> Vec<Row> {
     }
     rows.push(Row::info(
         "js_runtime",
-        app.ytm.capabilities.runtime.map_or_else(
-            || "JS runtime · не найден".to_owned(),
+        app.ytm.capabilities.runtime.as_deref().map_or_else(
+            || {
+                if app.ytm.capabilities.checking {
+                    "JS runtime · проверяю…".to_owned()
+                } else {
+                    "JS runtime · совместимый движок не найден".to_owned()
+                }
+            },
             |runtime| format!("JS runtime · {runtime}"),
         ),
     ));
+    if app.ytm.capabilities.helper {
+        rows.push(Row::info(
+            "ejs",
+            match app.ytm.capabilities.ejs {
+                Some(true) => "yt-dlp-ejs · найден",
+                Some(false) => "yt-dlp-ejs · не найден",
+                None => "yt-dlp-ejs · не удалось проверить",
+            },
+        ));
+    }
     rows.push(Row::info("account", app.ytm.account.session.label()));
     for (action, label) in [
         (AccountAction::Device, "Войти по коду"),

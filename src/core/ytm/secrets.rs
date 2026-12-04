@@ -84,7 +84,7 @@ impl PrivateDir {
         Self::in_directory(&std::env::temp_dir())
     }
 
-    fn in_directory(parent: &Path) -> io::Result<Self> {
+    pub(crate) fn in_directory(parent: &Path) -> io::Result<Self> {
         let path = parent.join(format!("music-cli-{:032x}", rand::random::<u128>()));
         #[cfg(unix)]
         {

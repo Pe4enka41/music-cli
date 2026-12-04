@@ -4,7 +4,7 @@ pub mod exclusive;
 pub mod shared;
 
 use crate::core::queue::QueueTransition;
-use crate::core::stream::http_source::EXPIRED_URL;
+use crate::core::stream::http_source::HttpAudioError;
 use crate::core::types::{
     AnalysisConsumer, AudioCommand, AudioEvent, OutputFormatInfo, OutputMode, Playable,
     PlaybackSnapshot, SourceFormatInfo, TrackId, TrackSource, TransportState,
@@ -357,7 +357,7 @@ fn reconnect_track(
     format: &OutputFormatInfo,
     position: u64,
     icy_tx: Sender<String>,
-) -> Result<(TrackDecoder, u64), String> {
+) -> Result<(TrackDecoder, u64), decode::DecodeError> {
     let mut decoder =
         TrackDecoder::open(playable, format.sample_rate, format.channels, Some(icy_tx))?;
     let position = if position > 0 && decoder.capabilities().seekable {
@@ -689,6 +689,7 @@ fn run_control_loop(
                     autoplay,
                     resume_ms,
                     request_id,
+                    stream_open,
                 } => {
                     pending_seek = None;
                     active_request_id = request_id;
@@ -701,19 +702,18 @@ fn run_control_loop(
                     primed = None;
                     set_state(TransportState::Buffering, &meta, &evt_tx);
 
-                    let opened = TrackDecoder::open(
+                    let opened = TrackDecoder::open_with_options(
                         &playable,
                         out_info.sample_rate,
                         out_info.channels,
                         Some(icy_tx.clone()),
+                        stream_open.as_ref(),
                     )
                     .and_then(|mut decoder| {
                         let position = if let Some(target) = resume_ms
                             && decoder.capabilities().seekable
                         {
-                            decoder.seek_ms(target).map_err(|error| {
-                                format!("Не удалось восстановить позицию: {error}")
-                            })?
+                            decoder.seek_ms(target)?
                         } else {
                             0
                         };
@@ -775,7 +775,7 @@ fn run_control_loop(
                             set_state(TransportState::Stopped, &meta, &evt_tx);
                             report_source_error(
                                 &evt_tx,
-                                format!("Не удалось открыть поток: {e}"),
+                                e,
                                 request_id,
                                 playable.track_id,
                                 resume_ms.unwrap_or(0),
@@ -813,15 +813,16 @@ fn run_control_loop(
                     });
                 }
                 Err(e) => {
+                    let source_failed = matches!(&e, decode::DecodeError::Http(_));
                     report_source_error(
                         &evt_tx,
-                        format!("Ошибка перемотки: {e}"),
+                        e,
                         active_request_id,
                         active_track_id.unwrap_or(0),
                         shared.position_ms.load(Ordering::Acquire),
                         playing,
                     );
-                    if e.contains(EXPIRED_URL) {
+                    if source_failed {
                         current = None;
                         playing = false;
                         shared.paused.store(true, Ordering::Release);
@@ -904,26 +905,21 @@ fn run_control_loop(
 
 fn report_source_error(
     events: &Sender<AudioEvent>,
-    message: String,
+    error: decode::DecodeError,
     request_id: u64,
     track_id: TrackId,
     position_ms: u64,
     autoplay: bool,
 ) {
-    let event = if message.contains(EXPIRED_URL) {
-        AudioEvent::SourceExpired {
+    if !matches!(error, decode::DecodeError::Http(HttpAudioError::Cancelled)) {
+        let _ = events.send(AudioEvent::SourceFailed {
+            error,
             request_id,
             track_id,
             position_ms,
             autoplay,
-        }
-    } else {
-        AudioEvent::Error {
-            message,
-            recoverable: true,
-        }
-    };
-    let _ = events.send(event);
+        });
+    }
 }
 
 #[cfg(test)]

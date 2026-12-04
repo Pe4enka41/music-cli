@@ -1,4 +1,5 @@
 use super::cookies::unix_time;
+use super::data_api::ApiError;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -112,23 +113,37 @@ impl<'a> OAuth<'a> {
         endpoint: &str,
         values: &[(&str, &str)],
     ) -> Result<T, &'static str> {
-        let mut response = match self
-            .agent
+        let mut response = self
+            .request(endpoint, values)
+            .map_err(|_| "Сервис входа Google недоступен")?;
+        Self::read_reply(&mut response)
+            .map_err(|_| "Некорректный ответ Google. Проверь настройки OAuth-клиента")
+    }
+
+    fn request(
+        &self,
+        endpoint: &str,
+        values: &[(&str, &str)],
+    ) -> Result<ureq::http::Response<ureq::Body>, ApiError> {
+        self.agent
             .post(format!("{}{endpoint}", self.base))
             .config()
             .http_status_as_error(false)
             .build()
             .send_form(values.iter().copied())
-        {
-            Ok(response) => response,
-            Err(_) => return Err("Сервис входа Google недоступен"),
-        };
-        response
+            .map_err(|_| ApiError::Network)
+    }
+
+    fn read_reply<T: serde::de::DeserializeOwned>(
+        response: &mut ureq::http::Response<ureq::Body>,
+    ) -> Result<T, ApiError> {
+        let bytes = response
             .body_mut()
             .with_config()
             .limit(64 * 1024)
-            .read_json()
-            .map_err(|_| "Некорректный ответ Google. Проверь настройки OAuth-клиента")
+            .read_to_vec()
+            .map_err(|_| ApiError::Network)?;
+        serde_json::from_slice(&bytes).map_err(|_| ApiError::Invalid)
     }
 
     pub fn login(
@@ -213,9 +228,9 @@ impl<'a> OAuth<'a> {
         }
     }
 
-    pub fn refresh(&self, credentials: &Credentials, old: &Tokens) -> Result<Tokens, &'static str> {
-        let refresh_token = old.refresh_token.as_deref().ok_or("Войди по коду снова")?;
-        let reply: TokenReply = self.post(
+    pub fn refresh(&self, credentials: &Credentials, old: &Tokens) -> Result<Tokens, ApiError> {
+        let refresh_token = old.refresh_token.as_deref().ok_or(ApiError::Http(401))?;
+        let mut response = self.request(
             "/token",
             &[
                 ("client_id", &credentials.client_id),
@@ -224,10 +239,21 @@ impl<'a> OAuth<'a> {
                 ("grant_type", "refresh_token"),
             ],
         )?;
-        if reply.error.is_some() {
-            return Err("Не удалось обновить токен. Войди по коду снова");
+        let code = response.status().as_u16();
+        if matches!(code, 401 | 403 | 429 | 500..=599) {
+            return Err(ApiError::Http(code));
         }
-        reply.tokens(Some(old))
+        let reply: TokenReply = Self::read_reply(&mut response)?;
+        if matches!(
+            reply.error.as_deref(),
+            Some("invalid_grant" | "invalid_client")
+        ) {
+            return Err(ApiError::Http(401));
+        }
+        if !(200..300).contains(&code) {
+            return Err(ApiError::Http(code));
+        }
+        reply.tokens(Some(old)).map_err(|_| ApiError::Invalid)
     }
 }
 

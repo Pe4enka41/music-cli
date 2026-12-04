@@ -1,11 +1,18 @@
 use super::cookies::CookieJar;
 use super::data_api::{ApiError, DataApi, OAuthSession};
-use super::innertube::MusicApi;
+use super::innertube::{MusicAccount, MusicApi};
 use super::model::*;
 use super::secrets::StoredSession;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const COOKIE_EXPIRED: &str = "Сессия YouTube Music истекла. Импортируй cookies заново";
+const COOKIE_ACCOUNT_MISMATCH: &str =
+    "Для аудио нужен тот же аккаунт. Импортируй cookies из профиля с одним аккаунтом YouTube";
+const OAUTH_CAPABILITIES: &str =
+    "Библиотека подключена. Для аудио может потребоваться импорт cookies";
+const COOKIE_CAPABILITIES: &str = "Аккаунт подтверждён. Доступ к аудио проверяется при запуске";
 
 #[derive(Clone, Default)]
 pub enum Session {
@@ -18,11 +25,15 @@ pub struct Account {
     pub name: String,
     access: Access,
     cancelled: Arc<AtomicBool>,
+    cookies_expired: AtomicBool,
 }
 
 enum Access {
     OAuth(OAuthSession),
-    Cookies(Arc<CookieJar>),
+    Cookies {
+        jar: Arc<CookieJar>,
+        matches_extractor: bool,
+    },
 }
 
 impl Session {
@@ -30,8 +41,12 @@ impl Session {
     pub(crate) fn fixture_cookies(name: &str) -> Self {
         Self::SignedIn(Arc::new(Account {
             name: name.into(),
-            access: Access::Cookies(Arc::new(CookieJar::fixture())),
+            access: Access::Cookies {
+                jar: Arc::new(CookieJar::fixture()),
+                matches_extractor: true,
+            },
             cancelled: Arc::new(AtomicBool::new(false)),
+            cookies_expired: AtomicBool::new(false),
         }))
     }
 
@@ -53,18 +68,22 @@ impl Session {
                 (Access::OAuth(oauth), name)
             }
             StoredSession::Cookies(jar) => {
-                let name = MusicApi::new(agent, Some(&jar), &cancelled)
-                    .account()
-                    .map_err(
-                        |_| "YouTube Music не подтвердил аккаунт. Проверь cookies и номер аккаунта",
-                    )?;
-                (Access::Cookies(Arc::new(jar)), name)
+                let api = MusicApi::new(agent, Some(&jar), &cancelled);
+                let (name, matches_extractor) = verify_cookie_account(&api, &jar)?;
+                (
+                    Access::Cookies {
+                        jar: Arc::new(jar),
+                        matches_extractor,
+                    },
+                    name,
+                )
             }
         };
         Ok(Self::SignedIn(Arc::new(Account {
             name,
             access,
             cancelled,
+            cookies_expired: AtomicBool::new(false),
         })))
     }
 
@@ -74,7 +93,7 @@ impl Session {
                 credentials: oauth.credentials.clone(),
                 tokens: oauth.tokens(),
             },
-            Access::Cookies(jar) => StoredSession::Cookies(jar.as_ref().clone()),
+            Access::Cookies { jar, .. } => StoredSession::Cookies(jar.as_ref().clone()),
         })
     }
 
@@ -92,7 +111,7 @@ impl Session {
         let label = match &account.access {
             Access::OAuth(oauth) if oauth.writable() => "YouTube OAuth · чтение и запись",
             Access::OAuth(_) => "YouTube OAuth · чтение",
-            Access::Cookies(_) => "YouTube Music Cookies · библиотека, запись, Моя волна",
+            Access::Cookies { .. } => "YouTube Music Cookies · библиотека, запись, Моя волна",
         };
         format!("{label} · {}", account.name)
     }
@@ -106,15 +125,58 @@ impl Session {
     pub fn writable(&self) -> bool {
         self.account().is_some_and(|account| match &account.access {
             Access::OAuth(oauth) => oauth.writable(),
-            Access::Cookies(_) => true,
+            Access::Cookies { .. } => true,
         })
     }
 
     pub fn cookies(&self) -> Option<Arc<CookieJar>> {
-        let Access::Cookies(jar) = &self.account()?.access else {
+        let Access::Cookies { jar, .. } = &self.account()?.access else {
             return None;
         };
         Some(jar.clone())
+    }
+
+    pub fn connection_status(&self) -> Option<&'static str> {
+        Some(match &self.account()?.access {
+            Access::OAuth(_) => OAUTH_CAPABILITIES,
+            Access::Cookies {
+                matches_extractor: true,
+                ..
+            } => COOKIE_CAPABILITIES,
+            Access::Cookies {
+                matches_extractor: false,
+                ..
+            } => COOKIE_ACCOUNT_MISMATCH,
+        })
+    }
+
+    pub fn extractor_cookies(&self) -> Result<Option<Arc<CookieJar>>, &'static str> {
+        if self.cookies_expired() {
+            return Err(COOKIE_EXPIRED);
+        }
+        match self.account().map(|account| &account.access) {
+            Some(Access::Cookies {
+                jar,
+                matches_extractor: true,
+            }) => Ok(Some(Arc::clone(jar))),
+            Some(Access::Cookies { .. }) => Err(COOKIE_ACCOUNT_MISMATCH),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn expire_cookies(&self) {
+        if let Some(account) = self.account()
+            && matches!(account.access, Access::Cookies { .. })
+        {
+            account.cookies_expired.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn cookies_expired(&self) -> bool {
+        self.account().is_some_and(|account| {
+            account.cookies_expired.load(Ordering::Acquire)
+                || matches!(&account.access, Access::Cookies { jar, .. } if !jar.current())
+        })
     }
 
     pub fn active(&self) -> bool {
@@ -148,18 +210,40 @@ impl Session {
                     .map_err(ApiError::status)
             }
             Access::OAuth(_) => MusicApi::new(agent, None, &account.cancelled).page(target, token),
-            Access::Cookies(jar) => {
-                MusicApi::new(agent, Some(jar), &account.cancelled).page(target, token)
+            Access::Cookies { jar, .. } => {
+                let api = MusicApi::new(agent, Some(jar), &account.cancelled);
+                self.cookie_page(&api, target, token)
             }
         }
+    }
+
+    fn cookie_page(
+        &self,
+        api: &MusicApi<'_>,
+        target: &BrowseTarget,
+        token: Option<&Continuation>,
+    ) -> Result<YtmPage, YtmShelfStatus> {
+        let result = api.page(target, token);
+        if matches!(result, Err(YtmShelfStatus::CookiesExpired))
+            || (matches!(result, Err(YtmShelfStatus::Forbidden))
+                && matches!(api.account(true), Err(ApiError::CookiesExpired)))
+        {
+            self.expire_cookies();
+            return Err(YtmShelfStatus::CookiesExpired);
+        }
+        result
     }
 
     fn mutate(&self, agent: &ureq::Agent, action: &Mutation) -> Result<(), ApiError> {
         let account = self.account().ok_or(ApiError::Denied)?;
         match &account.access {
             Access::OAuth(oauth) => DataApi::new(agent, oauth, &account.cancelled).mutate(action),
-            Access::Cookies(jar) => {
-                MusicApi::new(agent, Some(jar), &account.cancelled).mutate(action)
+            Access::Cookies { jar, .. } => {
+                let result = MusicApi::new(agent, Some(jar), &account.cancelled).mutate(action);
+                if matches!(result, Err(ApiError::CookiesExpired)) {
+                    self.expire_cookies();
+                }
+                result
             }
         }
     }
@@ -272,6 +356,33 @@ impl Session {
     }
 }
 
+fn verify_cookie_account(
+    api: &MusicApi<'_>,
+    jar: &CookieJar,
+) -> Result<(String, bool), &'static str> {
+    let account = api.account(true).map_err(|error| match error {
+        ApiError::CookiesExpired => COOKIE_EXPIRED,
+        ApiError::Network => "Сервис YouTube не ответил. Проверь соединение",
+        ApiError::Http(429) => "YouTube ограничил запросы каталога. Попробуй позже",
+        _ => "YouTube Music не подтвердил аккаунт. Проверь cookies и номер аккаунта",
+    })?;
+    let implicit_account = api.account(false);
+    let matches_extractor =
+        extractor_account_matches(jar, &account, implicit_account.as_ref().ok());
+    Ok((account.name, matches_extractor))
+}
+
+fn extractor_account_matches(
+    jar: &CookieJar,
+    selected: &MusicAccount,
+    implicit: Option<&MusicAccount>,
+) -> bool {
+    implicit.is_some_and(|implicit| {
+        selected.same_channel(implicit)
+            || (jar.uses_default_account() && selected.same_name_without_channel_id(implicit))
+    })
+}
+
 fn edit_once(
     action: &Mutation,
     previous: Option<HashSet<String>>,
@@ -299,7 +410,9 @@ fn edit_once(
     }
     match mutate() {
         Ok(()) => EditResult::Confirmed,
-        Err(ApiError::Uncertain | ApiError::Invalid) if needs_check => {
+        Err(
+            ApiError::Uncertain | ApiError::Network | ApiError::Invalid | ApiError::Http(500..=599),
+        ) if needs_check => {
             if snapshot().is_ok_and(|after| after.difference(&before).next().is_some()) {
                 EditResult::Confirmed
             } else {
@@ -323,6 +436,61 @@ pub enum EditResult {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn cookie_verification_compares_selected_and_implicit_account_and_detects_revocation() {
+        use crate::core::ytm::{innertube, test_http::server};
+        use serde_json::json;
+        for same_account in [false, true] {
+            let (base, worker) = server(4, move |index, request| match index {
+                0 | 1 => {
+                    let expected = (index == 0).then_some("2");
+                    assert_eq!(request.header("X-Goog-AuthUser"), expected);
+                    let channel = if index == 0 || same_account {
+                        "UCselected"
+                    } else {
+                        "UCother"
+                    };
+                    (
+                        200,
+                        json!({"actions": [{"activeAccountHeaderRenderer": {
+                            "accountName": {"simpleText": "Same name"}, "channelId": channel
+                        }}]}),
+                    )
+                }
+                2 => (403, json!({})),
+                3 => {
+                    assert!(request.target.contains("account/account_menu"));
+                    (401, json!({}))
+                }
+                _ => unreachable!(),
+            });
+            let agent = innertube::agent();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let jar = CookieJar::fixture();
+            let api = MusicApi::new(&agent, Some(&jar), &cancel).at(&base);
+            let (name, matches_extractor) = verify_cookie_account(&api, &jar).unwrap();
+            assert_eq!(matches_extractor, same_account);
+            let session = Session::SignedIn(Arc::new(Account {
+                name,
+                access: Access::Cookies {
+                    jar: Arc::new(jar.clone()),
+                    matches_extractor,
+                },
+                cancelled: cancel.clone(),
+                cookies_expired: AtomicBool::new(false),
+            }));
+            assert_eq!(session.extractor_cookies().is_ok(), same_account);
+            assert_eq!(
+                session
+                    .cookie_page(&api, &BrowseTarget::Search("a".into()), None)
+                    .unwrap_err(),
+                YtmShelfStatus::CookiesExpired
+            );
+            assert_eq!(session.extractor_cookies().err(), Some(COOKIE_EXPIRED));
+            worker.join().unwrap();
+        }
+    }
 
     #[test]
     fn ambiguous_create_or_add_only_reads_on_repeat_until_the_new_id_appears() {

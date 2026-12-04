@@ -189,10 +189,13 @@ pub struct YtmPage {
     pub skipped_cards: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct YtmCapabilities {
+    pub checking: bool,
     pub helper: bool,
-    pub runtime: Option<&'static str>,
+    pub helper_version: Option<String>,
+    pub runtime: Option<String>,
+    pub ejs: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -203,6 +206,12 @@ pub enum YtmShelfStatus {
     Ready,
     Empty,
     AccessDenied,
+    Unauthorized,
+    Forbidden,
+    RateLimited,
+    Network,
+    CookiesExpired,
+    Http(u16),
     ChangedSchema,
     Failed(String),
 }
@@ -214,6 +223,12 @@ impl YtmShelfStatus {
             Self::Loading => Some("Загрузка каталога…"),
             Self::Empty => Some("В этом разделе пока ничего нет"),
             Self::AccessDenied => Some("Раздел недоступен в гостевом режиме или в твоём регионе"),
+            Self::Unauthorized => Some("YouTube требует вход (401). Войди снова"),
+            Self::Forbidden => Some("YouTube отклонил запрос каталога (403)"),
+            Self::RateLimited => Some("YouTube ограничил запросы каталога. Попробуй позже"),
+            Self::Network => Some("Сервис YouTube не ответил. Проверь соединение"),
+            Self::CookiesExpired => Some(super::session::COOKIE_EXPIRED),
+            Self::Http(_) => Some("Сервис YouTube вернул ошибку. Повтори запрос"),
             Self::ChangedSchema => Some("YouTube Music изменил структуру ответа"),
             Self::Failed(message) => Some(message),
         }

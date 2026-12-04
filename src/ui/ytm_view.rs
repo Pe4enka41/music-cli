@@ -26,6 +26,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         .ytm
         .playback_error
         .as_deref()
+        .or(app
+            .ytm_audio_waiting()
+            .then_some("Жду ответа аудиосервера YouTube…"))
+        .or(app.ytm_download_status())
         .or(app.ytm.helper_error.as_deref())
         .or(app.ytm.helper_installing.then_some("Установка yt-dlp…"))
         .or(app.ytm.account.pending().then_some("Запрос аккаунта…"))
@@ -92,12 +96,30 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_moods(frame, app, mood_row);
     }
     if let Some(message) = app.ytm.current.status.message() {
+        let message = if matches!(app.ytm.current.target, BrowseTarget::Search(_))
+            && app.ytm.current.status == crate::core::ytm::model::YtmShelfStatus::RateLimited
+        {
+            "Поиск ограничен YouTube. Попробуй позже"
+        } else {
+            message
+        };
+        let status_row = Rect::new(grid.x, grid.y, grid.width, grid.height.min(1));
         frame.render_widget(
             Paragraph::new(message)
                 .centered()
                 .style(Style::new().fg(DIM)),
-            grid,
+            status_row,
         );
+        if grid.height >= 2 && app.can_retry_ytm_search_as_guest() {
+            let rect = centered(Rect::new(grid.x, grid.y + 1, grid.width, 1), 40);
+            frame.render_widget(
+                Paragraph::new("F6 · Повторить поиск как гость")
+                    .centered()
+                    .style(Style::new().fg(ACCENT)),
+                rect,
+            );
+            app.hitboxes.add(rect, HitAction::YtmGuestSearch);
+        }
         app.ytm.thumbnails.visible(&[], &[], false);
     } else if app.ytm.current.target.needs_account()
         && matches!(

@@ -179,6 +179,10 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.showing_ytm() && code == KeyCode::F(6) {
+        app.retry_ytm_search_as_guest();
+        return;
+    }
     if app.showing_ytm() && code == KeyCode::F(5) {
         app.open_ytm_collections();
         return;
@@ -381,6 +385,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             HitAction::YtmWave => app.ytm_play_wave(),
             HitAction::YtmCollections => app.open_ytm_collections(),
             HitAction::YtmOpenSettings => app.open_settings(),
+            HitAction::YtmGuestSearch => app.retry_ytm_search_as_guest(),
             HitAction::YtmCollectionAction(action) => {
                 crate::ui::ytm_account::click_collection(app, action)
             }

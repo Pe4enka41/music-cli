@@ -601,7 +601,14 @@ mod tests {
             results
                 .send(crate::core::stream::youtube::StreamResult::YtDownload {
                     generation,
-                    result: Ok((track.title.clone(), fixture.0.clone())),
+                    job: 1,
+                    result: Ok(crate::core::stream::youtube::DownloadedFile {
+                        path: match &track.source {
+                            crate::core::types::TrackSource::Local(path) => path.clone(),
+                            _ => unreachable!(),
+                        },
+                        already_present: false,
+                    }),
                 })
                 .unwrap();
         }

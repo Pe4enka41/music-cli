@@ -195,6 +195,7 @@ pub enum AudioCommand {
         autoplay: bool,
         resume_ms: Option<u64>,
         request_id: RequestId,
+        stream_open: Option<crate::core::stream::http_source::HttpOpenOptions>,
     },
     PrimeNext {
         playable: Option<Playable>,
@@ -244,7 +245,8 @@ pub enum AudioEvent {
         track_id: TrackId,
         request_id: RequestId,
     },
-    SourceExpired {
+    SourceFailed {
+        error: crate::core::audio::decode::DecodeError,
         request_id: RequestId,
         track_id: TrackId,
         position_ms: u64,

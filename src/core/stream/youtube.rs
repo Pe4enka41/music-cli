@@ -1,22 +1,21 @@
 use crate::config::{app_data_dir, atomic_write};
 use crate::core::queue::ResolveKey;
+use crate::core::stream::http_source::signed_expiry;
 use crate::core::stream::radio::search_radio_stations;
+use crate::core::stream::youtube_helper::{
+    Helper, HelperError, bundled_ejs, find_yt_dlp, run_yt_dlp_with_auth,
+};
 use crate::core::types::{RadioStation, TrackSource, YtTrackItem};
+use crate::core::ytm::model::YtmCapabilities;
 use crate::core::ytm::{innertube, model::valid_video_id, session::Session};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 pub const YT_DLP_BIN_NAME: &str = "yt-dlp.exe";
@@ -42,7 +41,10 @@ pub enum StreamRequest {
         dest_dir: PathBuf,
         session: Session,
         generation: u64,
+        job: u64,
+        cancel: Arc<AtomicBool>,
     },
+    YtProbeHelper,
     YtInstallHelper,
     RadioSearch {
         query: String,
@@ -53,36 +55,40 @@ pub enum StreamRequest {
 pub enum StreamResult {
     YtDownload {
         generation: u64,
-        result: Result<(String, PathBuf), String>,
+        job: u64,
+        result: Result<DownloadedFile, String>,
     },
-    YtHelperInstalled(PathBuf),
+    YtHelperProbed(YtmCapabilities),
+    YtHelperInstalled(YtmCapabilities),
     YtHelperFailed(String),
     RadioSearchFailed(String),
     RadioSearchDone(Vec<RadioStation>),
 }
 
-pub fn find_yt_dlp() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let local = dir.join(YT_DLP_BIN_NAME);
-        if local.is_file() {
-            return Some(local);
-        }
+#[derive(Debug, Clone)]
+pub struct DownloadedFile {
+    pub path: PathBuf,
+    pub already_present: bool,
+}
+
+fn helper_capabilities() -> YtmCapabilities {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let Ok(helper) = find_yt_dlp(deadline, &|| false) else {
+        return YtmCapabilities::default();
+    };
+    let helper = helper.with_runtime(deadline, &|| false);
+    let runtime = helper
+        .runtime
+        .as_ref()
+        .map(|runtime| format!("{} {}", runtime.name, runtime.version));
+    let ejs = bundled_ejs(&helper, deadline);
+    YtmCapabilities {
+        helper: true,
+        helper_version: Some(helper.version),
+        runtime,
+        ejs,
+        checking: false,
     }
-    let managed = app_data_dir().join("bin").join(YT_DLP_BIN_NAME);
-    if managed.is_file() {
-        return Some(managed);
-    }
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join(YT_DLP_BIN_NAME);
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    None
 }
 
 pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) {
@@ -99,10 +105,34 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                         dest_dir,
                         session,
                         generation,
-                    } => StreamResult::YtDownload {
-                        generation,
-                        result: yt_download(&item, &dest_dir, &session),
-                    },
+                        job,
+                        cancel,
+                    } => {
+                        let tx = res_tx.clone();
+                        let spawn = std::thread::Builder::new()
+                            .name("youtube-download".into())
+                            .spawn(move || {
+                                let result = yt_download(&item, &dest_dir, &session, &|| {
+                                    cancel.load(Ordering::Acquire) || !session.active()
+                                });
+                                let _ = tx.send(StreamResult::YtDownload {
+                                    generation,
+                                    job,
+                                    result,
+                                });
+                            });
+                        if spawn.is_ok() {
+                            continue;
+                        }
+                        StreamResult::YtDownload {
+                            generation,
+                            job,
+                            result: Err("Не удалось запустить скачивание".into()),
+                        }
+                    }
+                    StreamRequest::YtProbeHelper => {
+                        StreamResult::YtHelperProbed(helper_capabilities())
+                    }
                     StreamRequest::YtInstallHelper => install_yt_dlp_helper(),
                     StreamRequest::RadioSearch { query } => match search_radio_stations(&query) {
                         Ok(list) => StreamResult::RadioSearchDone(list),
@@ -117,102 +147,12 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
     (req_tx, res_rx)
 }
 
-pub(crate) fn hidden_cmd(bin: &PathBuf) -> Command {
-    let mut cmd = Command::new(bin);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-fn run_yt_dlp_with_auth(
-    bin: &PathBuf,
-    args: &[&str],
-    session: &Session,
-) -> Result<std::process::Output, String> {
-    if !session.active() {
-        return Err("Сессия YouTube завершена".into());
-    }
-    let mut command = hidden_cmd(bin);
-    command.args(["--ignore-config", "--no-cache-dir", "--no-plugin-dirs"]);
-    let cookies = session.cookies().map(|jar| jar.export()).transpose()?;
-    if let Some(cookies) = &cookies {
-        command.arg("--cookies").arg(cookies.path());
-    }
-    if !session.active() {
-        return Err("Сессия YouTube завершена".into());
-    }
-    command.args(args);
-    let output = if let Some(cookies) = cookies {
-        let result = run_authenticated(&mut command, session);
-        cookies
-            .close()
-            .map_err(|_| "Не удалось очистить временные cookies")?;
-        result?
-    } else {
-        command
-            .output()
-            .map_err(|_| "Не удалось запустить yt-dlp")?
-    };
-    if output.status.success() {
-        return Ok(output);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.lines().any(runtime_warning) {
-        Err("Для yt-dlp нужен JS runtime, например Deno".into())
-    } else if stderr.contains("Sign in") || stderr.contains("cookies") {
-        Err("YouTube требует вход. Подключи действующие cookies в настройках".into())
-    } else {
-        Err("yt-dlp не получил доступ к аудио".into())
-    }
-}
-
-fn run_authenticated(command: &mut Command, session: &Session) -> Result<Output, &'static str> {
-    fn drain(reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut reader = reader.take(2 * 1024 * 1024);
-            let mut bytes = Vec::new();
-            let _ = reader.read_to_end(&mut bytes);
-            let _ = std::io::copy(&mut reader.into_inner(), &mut std::io::sink());
-            bytes
-        })
-    }
-
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "Не удалось запустить yt-dlp")?;
-    let stdout = drain(child.stdout.take().expect("piped stdout"));
-    let stderr = drain(child.stderr.take().expect("piped stderr"));
-    let status = loop {
-        if !session.active() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Сессия YouTube завершена");
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Не удалось дождаться yt-dlp");
-            }
-        }
-    };
-    Ok(Output {
-        status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    })
-}
-
 #[derive(Debug, Clone)]
 pub struct ResolvedSource {
     pub item: YtTrackItem,
     pub source: TrackSource,
     pub duration_ms: Option<u64>,
+    pub fetched_at: Instant,
 }
 
 const CACHE_CAPACITY: usize = 256;
@@ -220,9 +160,8 @@ const DEFAULT_URL_TTL: Duration = Duration::from_secs(15 * 60);
 const URL_MARGIN_SECS: u64 = 60;
 
 #[derive(Default)]
-struct ResolvedCache {
+pub struct ResolvedCache {
     entries: HashMap<String, (ResolvedSource, SystemTime)>,
-    generation: u64,
 }
 
 impl ResolvedSource {
@@ -230,14 +169,9 @@ impl ResolvedSource {
         let TrackSource::HttpVod { url, .. } = &self.source else {
             return None;
         };
-        let url = url::Url::parse(url).ok()?;
-        let expiry: u64 = url
-            .query_pairs()
-            .find(|(key, _)| key == "expire")?
-            .1
-            .parse()
-            .ok()?;
-        UNIX_EPOCH.checked_add(Duration::from_secs(expiry.saturating_sub(URL_MARGIN_SECS)))
+        signed_expiry(url)?
+            .checked_sub(Duration::from_secs(URL_MARGIN_SECS))
+            .or(Some(UNIX_EPOCH))
     }
 
     pub fn url_is_fresh(&self) -> bool {
@@ -247,7 +181,7 @@ impl ResolvedSource {
 }
 
 impl ResolvedCache {
-    fn get(&mut self, id: &str, now: SystemTime) -> Option<ResolvedSource> {
+    pub fn get(&mut self, id: &str, now: SystemTime) -> Option<ResolvedSource> {
         let (resolved, expires_at) = self.entries.get(id)?;
         if *expires_at > now {
             return Some(resolved.clone());
@@ -256,12 +190,18 @@ impl ResolvedCache {
         None
     }
 
-    fn invalidate(&mut self, id: &str) {
-        self.generation = self.generation.wrapping_add(1);
-        self.entries.remove(id);
+    pub fn invalidate(&mut self, id: &str, rejected: &TrackSource) {
+        let TrackSource::HttpVod { url: rejected, .. } = rejected else {
+            return;
+        };
+        if self.entries.get(id).is_some_and(|(resolved, _)| {
+            matches!(&resolved.source, TrackSource::HttpVod { url, .. } if url == rejected)
+        }) {
+            self.entries.remove(id);
+        }
     }
 
-    fn insert(&mut self, resolved: &ResolvedSource, now: SystemTime) {
+    pub fn insert(&mut self, resolved: &ResolvedSource, now: SystemTime) {
         let deadline = resolved.signed_deadline().unwrap_or(now + DEFAULT_URL_TTL);
         if deadline <= now {
             return;
@@ -281,44 +221,34 @@ impl ResolvedCache {
     }
 }
 
-static RESOLVED_CACHE: LazyLock<Mutex<ResolvedCache>> = LazyLock::new(Mutex::default);
+#[derive(Default)]
+pub struct CancelOnDrop(Arc<AtomicBool>);
 
-pub fn cached_resolved(id: &str) -> Option<ResolvedSource> {
-    RESOLVED_CACHE.lock().unwrap().get(id, SystemTime::now())
-}
-
-pub fn invalidate_resolved(id: &str) {
-    RESOLVED_CACHE.lock().unwrap().invalidate(id);
-}
-
-fn resolve_cached(
-    cache: &Mutex<ResolvedCache>,
-    id: &str,
-    force_refresh: bool,
-    resolve: impl FnOnce() -> Result<ResolvedSource, String>,
-) -> Result<ResolvedSource, String> {
-    let generation = {
-        let mut cache = cache.lock().unwrap();
-        if force_refresh {
-            cache.invalidate(id);
-        } else if let Some(resolved) = cache.get(id, SystemTime::now()) {
-            return Ok(resolved);
-        }
-        cache.generation
-    };
-    let resolved = resolve()?;
-    let mut cache = cache.lock().unwrap();
-    let now = SystemTime::now();
-    if cache.generation == generation && (force_refresh || cache.get(id, now).is_none()) {
-        cache.insert(&resolved, now);
+impl CancelOnDrop {
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
     }
-    Ok(resolved)
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 pub struct ResolveRequest {
     pub key: ResolveKey,
     pub item: YtTrackItem,
     pub force_refresh: bool,
+    pub cancel: Arc<AtomicBool>,
     pub session: Session,
 }
 
@@ -338,26 +268,21 @@ pub fn spawn_resolver(name: &str, responses: Sender<ResolveResponse>) -> Sender<
                 while let Ok(newer) = rx.try_recv() {
                     request = newer;
                 }
-                let resolve = || {
-                    yt_resolve(
-                        &agent,
-                        &request.item,
-                        request.force_refresh,
-                        &request.session,
-                    )
-                };
-                let result = if !request.session.active() {
-                    Err("Сессия YouTube завершена".into())
-                } else if request.session.cookies().is_some() {
-                    resolve()
-                } else {
-                    resolve_cached(
-                        &RESOLVED_CACHE,
-                        &request.item.id,
-                        request.force_refresh,
-                        resolve,
-                    )
-                };
+                let cancelled =
+                    || request.cancel.load(Ordering::Acquire) || !request.session.active();
+                if cancelled() {
+                    continue;
+                }
+                let result = yt_resolve(
+                    &request.item,
+                    request.force_refresh,
+                    &request.session,
+                    cancelled,
+                    || innertube::fetch_player(&agent, &request.item.id),
+                );
+                if cancelled() {
+                    continue;
+                }
                 if responses
                     .send(ResolveResponse {
                         key: request.key,
@@ -373,36 +298,26 @@ pub fn spawn_resolver(name: &str, responses: Sender<ResolveResponse>) -> Sender<
     tx
 }
 
-pub fn find_js_runtime() -> Option<&'static str> {
-    let paths = std::env::var_os("PATH")?;
-    let suffix = std::env::consts::EXE_SUFFIX;
-    ["deno", "node", "quickjs", "bun"].into_iter().find(|name| {
-        let executable = if *name == "quickjs" { "qjs" } else { name };
-        std::env::split_paths(&paths).any(|dir| dir.join(format!("{executable}{suffix}")).is_file())
-    })
-}
-
-fn runtime_warning(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("javascript runtime")
-        || lower.contains("js runtime")
-        || lower.contains("challenge solving")
-}
-
 fn yt_resolve(
-    agent: &ureq::Agent,
     item: &YtTrackItem,
     force_refresh: bool,
     session: &Session,
+    cancelled: impl Fn() -> bool,
+    fetch_player: impl Fn() -> Option<Value>,
 ) -> Result<ResolvedSource, String> {
     if !valid_video_id(&item.id) {
         return Err("Некорректный идентификатор видео YouTube".into());
     }
-    let helper = find_yt_dlp();
-    if (session.cookies().is_none() || helper.is_none())
-        && let Some(root) = innertube::fetch_player(agent, &item.id)
-        && let Some(audio) = innertube::direct_audio(&root)
-    {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let try_direct = || {
+        if session.cookies().is_some() || cancelled() {
+            return None;
+        }
+        let root = fetch_player()?;
+        if cancelled() {
+            return None;
+        }
+        let audio = innertube::direct_audio(&root)?;
         let mut item = item.clone();
         let details = &root["videoDetails"];
         if item.title.starts_with("YouTube · ")
@@ -432,34 +347,25 @@ fn yt_resolve(
                 cover_url: item.thumbnail.clone(),
             },
             duration_ms: item.duration_ms,
+            fetched_at: Instant::now(),
             item,
         };
-        // After a rejected URL, verify the replacement before giving it the last retry.
-        if resolved.url_is_fresh()
-            && (!force_refresh
-                || agent
-                    .get(audio.url)
-                    .header("Range", "bytes=0-0")
-                    .call()
-                    .is_ok())
-        {
-            return Ok(resolved);
-        }
+        Some(resolved)
+    };
+    if !force_refresh && let Some(resolved) = try_direct() {
+        return Ok(resolved);
     }
-
-    let Some(bin) = helper else {
-        return Err(format!(
-            "{YT_DLP_BIN_NAME} не найден. Нажми I во вкладке YouTube, чтобы скачать."
-        ));
+    let helper = match find_yt_dlp(deadline, &cancelled) {
+        Ok(helper) => helper.with_runtime(deadline, &cancelled),
+        Err(HelperError::Missing | HelperError::Incompatible) if force_refresh => {
+            return try_direct()
+                .ok_or_else(|| "Не удалось обновить ссылку на аудио YouTube".into());
+        }
+        Err(error) => return Err(error.message().into()),
     };
 
     let url = format!("https://music.youtube.com/watch?v={}", item.id);
-    let mut args = vec![
-        "--ignore-config",
-        "--no-playlist",
-        "--no-warnings",
-        "--socket-timeout",
-        "8",
+    let args = [
         "--skip-download",
         "--extractor-args",
         // Preserve the helper's compatible clients in the same process.
@@ -467,15 +373,11 @@ fn yt_resolve(
         "-f",
         "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
         "--print",
-        "%(.{url,ext,http_headers,duration,thumbnail,artist,uploader,title})j",
+        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j",
         url.as_str(),
     ];
 
-    if let Some(runtime) = find_js_runtime() {
-        args.splice(0..0, ["--js-runtimes", runtime]);
-    }
-    let out = run_yt_dlp_with_auth(&bin, &args, session)
-        .map_err(|message| format!("Аудио трека недоступно. {message}"))?;
+    let out = run_yt_dlp_with_auth(&helper, &args, session, deadline, &cancelled)?;
 
     let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
         return Err("Некорректный JSON от yt-dlp".into());
@@ -485,6 +387,14 @@ fn yt_resolve(
         return Err("YouTube не вернул прямую аудиоссылку".into());
     };
 
+    if !url::Url::parse(stream_url)
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
+        || v["protocol"]
+            .as_str()
+            .is_some_and(|protocol| protocol != "https")
+    {
+        return Err(HelperError::Format.message().into());
+    }
     let ext = v
         .get("ext")
         .and_then(|s| s.as_str())
@@ -539,37 +449,90 @@ fn yt_resolve(
             cover_url,
         },
         duration_ms,
+        fetched_at: Instant::now(),
     })
 }
 
 fn yt_download(
     item: &YtTrackItem,
-    dest_dir: &PathBuf,
+    dest_dir: &Path,
     session: &Session,
-) -> Result<(String, PathBuf), String> {
-    let Some(bin) = find_yt_dlp() else {
-        return Err(format!("{YT_DLP_BIN_NAME} не найден"));
-    };
-    let _ = std::fs::create_dir_all(dest_dir);
-    let template = dest_dir.join("%(uploader)s - %(title)s.%(ext)s");
-    let tpl_str = template.to_string_lossy().to_string();
+    cancelled: &impl Fn() -> bool,
+) -> Result<DownloadedFile, String> {
     if !valid_video_id(&item.id) {
         return Err("Некорректный ID YouTube".into());
     }
+    if cancelled() {
+        return Err(HelperError::Cancelled.message().into());
+    }
+    let dest_dir = prepare_destination(dest_dir).map_err(|_| HelperError::Destination.message())?;
+    let probe_deadline = Instant::now() + Duration::from_secs(8);
+    let helper = find_yt_dlp(probe_deadline, cancelled)
+        .map_err(HelperError::message)?
+        .with_runtime(probe_deadline, cancelled);
+    download_with_helper(
+        &helper,
+        item,
+        &dest_dir,
+        session,
+        Instant::now() + Duration::from_secs(300),
+        cancelled,
+    )
+}
+
+fn prepare_destination(dest_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dest_dir)?;
+    let dir = crate::core::ytm::secrets::PrivateDir::in_directory(dest_dir)?;
+    crate::core::ytm::secrets::write_private(&dir.path(), b"")?;
+    dir.close()?;
+    dest_dir.canonicalize()
+}
+
+fn download_with_helper(
+    helper: &Helper,
+    item: &YtTrackItem,
+    dest_dir: &Path,
+    session: &Session,
+    deadline: Instant,
+    cancelled: &impl Fn() -> bool,
+) -> Result<DownloadedFile, String> {
+    let destination_error = || HelperError::Destination.message();
+    let existing = dest_dir
+        .read_dir()
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<HashSet<_>>>()
+        })
+        .map_err(|_| destination_error())?;
+    let path = dest_dir.to_str().ok_or_else(destination_error)?;
+    let output_path = format!("home:{path}");
     let url = format!("https://music.youtube.com/watch?v={}", item.id);
     let args = [
-        "--ignore-config",
-        "--no-playlist",
         "--no-overwrites",
+        "--no-simulate",
+        "--print",
+        "after_move:%(filepath)j",
         "-f",
         "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "-P",
+        &output_path,
         "-o",
-        tpl_str.as_str(),
-        url.as_str(),
+        "%(uploader)s - %(title)s.%(ext)s",
+        &url,
     ];
 
-    run_yt_dlp_with_auth(&bin, &args, session)?;
-    Ok((item.title.clone(), dest_dir.clone()))
+    let output = run_yt_dlp_with_auth(helper, &args, session, deadline, cancelled)?;
+    let path: PathBuf = serde_json::from_slice(&output.stdout).map_err(|_| destination_error())?;
+    let path = path.canonicalize().map_err(|_| destination_error())?;
+    if path.parent() != Some(dest_dir) || !path.is_file() {
+        return Err(destination_error().into());
+    }
+    let already_present = path.file_name().is_some_and(|name| existing.contains(name));
+    Ok(DownloadedFile {
+        path,
+        already_present,
+    })
 }
 
 fn install_yt_dlp_helper() -> StreamResult {
@@ -603,13 +566,18 @@ fn install_yt_dlp_helper() -> StreamResult {
         });
 
     match target {
-        Some(path) => {
+        Some(_path) => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                let _ = std::fs::set_permissions(&_path, std::fs::Permissions::from_mode(0o755));
             }
-            StreamResult::YtHelperInstalled(path)
+            let capabilities = helper_capabilities();
+            if capabilities.helper {
+                StreamResult::YtHelperInstalled(capabilities)
+            } else {
+                StreamResult::YtHelperFailed(HelperError::Incompatible.message().into())
+            }
         }
         None => {
             StreamResult::YtHelperFailed(format!("Не удалось сохранить {YT_DLP_BIN_NAME} на диск"))
@@ -642,6 +610,7 @@ mod tests {
                 cover_url: None,
             },
             duration_ms: None,
+            fetched_at: Instant::now(),
         }
     }
 
@@ -679,28 +648,17 @@ mod tests {
     }
 
     #[test]
-    fn force_refresh_bypasses_and_evicts_the_previous_resolution_even_on_failure() {
-        let cache = Mutex::new(ResolvedCache::default());
-        let first = source("https://example.com/first");
-        let id = first.item.id.clone();
-        resolve_cached(&cache, &id, false, || Ok(first.clone())).unwrap();
-        let cached = resolve_cached(&cache, &id, false, || panic!("cache miss")).unwrap();
-        assert!(
-            matches!(cached.source, TrackSource::HttpVod { url, .. } if url.ends_with("/first"))
-        );
-        assert!(resolve_cached(&cache, &id, true, || Err("403/410 retry failed".into())).is_err());
-        assert!(cache.lock().unwrap().get(&id, SystemTime::now()).is_none());
-        resolve_cached(&cache, &id, false, || Ok(first)).unwrap();
-        let fresh = resolve_cached(&cache, &id, true, || {
-            Ok(source("https://example.com/fresh"))
-        })
-        .unwrap();
-        assert!(
-            matches!(fresh.source, TrackSource::HttpVod { url, .. } if url.ends_with("/fresh"))
-        );
-        let cached = resolve_cached(&cache, &id, false, || panic!("cache miss")).unwrap();
-        assert!(
-            matches!(cached.source, TrackSource::HttpVod { url, .. } if url.ends_with("/fresh"))
-        );
+    fn rejecting_an_old_source_keeps_a_newly_opened_one() {
+        let mut cache = ResolvedCache::default();
+        let now = SystemTime::now();
+        let old = source("https://example.com/first");
+        let fresh = source("https://example.com/fresh");
+        let id = &old.item.id;
+        cache.insert(&old, now);
+        cache.invalidate(id, &old.source);
+        assert!(cache.get(id, now).is_none());
+        cache.insert(&fresh, now);
+        cache.invalidate(id, &old.source);
+        assert_eq!(cache.get(id, now).unwrap().source, fresh.source);
     }
 }

@@ -193,6 +193,22 @@ impl CookieJar {
         ))
     }
 
+    pub fn uses_default_account(&self) -> bool {
+        self.auth_user == 0
+    }
+
+    pub fn current(&self) -> bool {
+        let now = unix_time();
+        self.cookies.iter().any(|cookie| {
+            matches!(cookie.name.as_str(), "SAPISID" | "__Secure-3PAPISID")
+                && cookie.matches(
+                    "music.youtube.com",
+                    "/youtubei/v1/account/account_menu",
+                    now,
+                )
+        })
+    }
+
     pub fn export(&self) -> Result<PrivateDir, &'static str> {
         let now = unix_time();
         let dir = PrivateDir::temporary().map_err(|_| "Не удалось открыть каталог cookies")?;
@@ -252,8 +268,10 @@ pub fn from_browser(
     auth_user: u16,
     cancel: &AtomicBool,
 ) -> Result<CookieJar, &'static str> {
-    use crate::core::stream::youtube::{find_yt_dlp, hidden_cmd};
-    let bin = find_yt_dlp().ok_or("Сначала установи yt-dlp в настройках")?;
+    use crate::core::stream::youtube_helper::{find_yt_dlp, hidden_cmd};
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let helper = find_yt_dlp(deadline, &|| cancel.load(Ordering::Acquire))
+        .map_err(|error| error.message())?;
     let temp = PrivateDir::temporary().map_err(|_| "Не удалось открыть каталог cookies")?;
     let path = temp.path();
     let browser = browser.label().to_ascii_lowercase();
@@ -263,7 +281,7 @@ pub fn from_browser(
         format!("{browser}:{profile}")
     };
     let (reader, writer) = std::io::pipe().map_err(|_| "Не удалось открыть канал импорта")?;
-    let mut process = hidden_cmd(&bin)
+    let mut process = hidden_cmd(&helper.path)
         .args([
             "--ignore-config",
             "--no-cache-dir",

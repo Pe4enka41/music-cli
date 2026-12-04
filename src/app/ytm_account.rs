@@ -5,7 +5,7 @@ use crate::core::ytm::{
     model::{BrowseTarget, Mutation, YtmItem},
     oauth::{Credentials, OAuth, UserCode},
     secrets::{SecretStore, StoredSession},
-    session::{EditResult, Session},
+    session::{COOKIE_EXPIRED, EditResult, Session},
 };
 use crate::ui::text_input::TextField;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
@@ -325,6 +325,7 @@ impl App {
         let was_signed_in = matches!(self.ytm.account.session, Session::SignedIn(_));
         self.ytm.account.session.cancel();
         self.ytm.account.session = session;
+        self.cancel_ytm_download();
         self.ytm.account.uncertain.clear();
         self.ytm.account.pending_edit = None;
         self.ytm.account.dialog = None;
@@ -496,6 +497,18 @@ impl App {
     }
 
     pub(super) fn handle_ytm_account(&mut self) {
+        if self.ytm.account.session.cookies_expired() {
+            let search = match &self.ytm.current.target {
+                BrowseTarget::Search(query) => Some(query.clone()),
+                _ => None,
+            };
+            self.replace_ytm_session(Session::Guest);
+            self.ytm.account.status = Some(COOKIE_EXPIRED);
+            if let Some(query) = search {
+                self.show_expired_ytm_search(query);
+            }
+            self.set_status(COOKIE_EXPIRED);
+        }
         if self.ytm.account.session.take_secret_update() {
             self.save_ytm_session();
         }
@@ -532,12 +545,15 @@ impl App {
                     match result {
                         Ok(Some(session)) => {
                             self.replace_ytm_session(session);
-                            self.ytm.account.status = Some("Аккаунт подключён");
+                            self.ytm.account.status = self.ytm.account.session.connection_status();
                             self.ytm.account.session.take_secret_update();
                             self.save_ytm_session();
                         }
                         Ok(None) => {}
-                        Err(message) => self.ytm.account.status = Some(message),
+                        Err(message) => {
+                            self.ytm.account.status = Some(message);
+                            self.set_status(message);
+                        }
                     }
                 }
                 AccountEvent::Lists(video_id, Ok(lists)) if !lists.is_empty() => {

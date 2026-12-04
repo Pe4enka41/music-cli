@@ -1,5 +1,5 @@
 use crate::core::audio::{BLOCK_FRAMES, MAX_CHANNELS, PcmBlock};
-use crate::core::stream::http_source::RangeMediaSource;
+use crate::core::stream::http_source::{HttpAudioError, HttpOpenOptions, RangeMediaSource};
 use crate::core::stream::icy::LiveIcySource;
 use crate::core::types::{Playable, SourceCapabilities, SourceFormatInfo, TrackId, TrackSource};
 use audioadapter_buffers::direct::SequentialSliceOfVecs;
@@ -21,10 +21,43 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::Time;
 use symphonia_opus::OpusDecoder;
 
+#[derive(Debug)]
+pub enum DecodeError {
+    Http(HttpAudioError),
+    Format(String),
+    Other(String),
+}
+
+impl DecodeError {
+    fn from_symphonia(error: SymError, describe: impl FnOnce(SymError) -> String) -> Self {
+        if let SymError::IoError(io) = &error
+            && let Some(error) = HttpAudioError::from_io(io)
+        {
+            return Self::Http(error);
+        }
+        Self::Format(describe(error))
+    }
+}
+
+impl From<String> for DecodeError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(error) => error.fmt(f),
+            Self::Format(message) | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
 pub enum DecodeStep {
     Block(PcmBlock),
     Eof,
-    Error(String),
+    Error(DecodeError),
 }
 
 pub struct TrackDecoder {
@@ -71,7 +104,17 @@ impl TrackDecoder {
         out_rate: u32,
         out_channels: u16,
         icy_title_tx: Option<Sender<String>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
+        Self::open_with_options(playable, out_rate, out_channels, icy_title_tx, None)
+    }
+
+    pub fn open_with_options(
+        playable: &Playable,
+        out_rate: u32,
+        out_channels: u16,
+        icy_title_tx: Option<Sender<String>>,
+        stream_open: Option<&HttpOpenOptions>,
+    ) -> Result<Self, DecodeError> {
         let mut hint = Hint::new();
         let (media_src, seekable, is_live, codec_fallback): (
             Box<dyn MediaSource>,
@@ -94,8 +137,12 @@ impl TrackDecoder {
             TrackSource::HttpVod {
                 url, ext, headers, ..
             } => {
-                let src = RangeMediaSource::open(url.clone(), headers.clone())
-                    .map_err(|e| e.to_string())?;
+                let src = RangeMediaSource::open(url.clone(), headers.clone(), stream_open)
+                    .map_err(|error| {
+                        DecodeError::Http(
+                            HttpAudioError::from_io(&error).unwrap_or(HttpAudioError::Network),
+                        )
+                    })?;
                 let sk = src.is_seekable();
                 if !ext.is_empty() {
                     hint.with_extension(ext);
@@ -131,13 +178,13 @@ impl TrackDecoder {
                 FormatOptions::default(),
                 MetadataOptions::default(),
             )
-            .map_err(|e| {
+            .map_err(|error| DecodeError::from_symphonia(error, |e| {
                 if !seekable && matches!(codec_fallback.as_str(), "M4A" | "MP4") {
                     format!("Для этого файла {codec_fallback} нужна перемотка. Сервер не поддерживает HTTP Range: {e}")
                 } else {
                     format!("Формат не поддерживается: {e}")
                 }
-            })?;
+            }))?;
 
         let track = format
             .default_track(TrackType::Audio)
@@ -147,14 +194,14 @@ impl TrackDecoder {
                     .iter()
                     .find(|t| t.codec_params.as_ref().and_then(|p| p.audio()).is_some())
             })
-            .ok_or_else(|| "Аудиодорожка не найдена".to_string())?;
+            .ok_or_else(|| DecodeError::Format("Аудиодорожка не найдена".into()))?;
 
         let sym_track_id = track.id;
         let params = track
             .codec_params
             .as_ref()
             .and_then(|p| p.audio())
-            .ok_or_else(|| "Нет аудио-параметров кодека".to_string())?
+            .ok_or_else(|| DecodeError::Format("Нет аудио-параметров кодека".into()))?
             .clone();
 
         let src_rate = params.sample_rate.unwrap_or(44_100);
@@ -177,7 +224,7 @@ impl TrackDecoder {
         let registry = build_codec_registry();
         let decoder = registry
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
-            .map_err(|e| format!("Не удалось создать декодер: {e}"))?;
+            .map_err(|e| DecodeError::Format(format!("Не удалось создать декодер: {e}")))?;
 
         let out_ch = (out_channels as usize).clamp(1, MAX_CHANNELS);
 
@@ -247,7 +294,7 @@ impl TrackDecoder {
         &self.source_format
     }
 
-    pub fn seek_ms(&mut self, target_ms: u64) -> Result<u64, String> {
+    pub fn seek_ms(&mut self, target_ms: u64) -> Result<u64, DecodeError> {
         let clamped_ms = match self.duration_ms {
             Some(dur) => target_ms.min(dur.saturating_sub(50)),
             None => target_ms,
@@ -265,7 +312,7 @@ impl TrackDecoder {
                     track_id: Some(self.sym_track_id),
                 },
             )
-            .map_err(|e| format!("{e}"))?;
+            .map_err(|e| DecodeError::from_symphonia(e, |e| format!("Ошибка перемотки: {e}")))?;
 
         self.decoder.reset();
         self.src_queue.clear();
@@ -332,7 +379,7 @@ impl TrackDecoder {
         DecodeStep::Block(block)
     }
 
-    fn decode_one_packet(&mut self) -> Result<bool, String> {
+    fn decode_one_packet(&mut self) -> Result<bool, DecodeError> {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(p)) => p,
@@ -344,7 +391,11 @@ impl TrackDecoder {
                     self.decoder.reset();
                     continue;
                 }
-                Err(e) => return Err(format!("Ошибка чтения пакета: {e}")),
+                Err(e) => {
+                    return Err(DecodeError::from_symphonia(e, |e| {
+                        format!("Ошибка чтения пакета: {e}")
+                    }));
+                }
             };
 
             if packet.track_id != self.sym_track_id {
@@ -354,7 +405,7 @@ impl TrackDecoder {
             let decoded = match self.decoder.decode(&packet) {
                 Ok(d) => d,
                 Err(SymError::DecodeError(_)) => continue,
-                Err(e) => return Err(format!("Ошибка декодирования: {e}")),
+                Err(e) => return Err(DecodeError::Format(format!("Ошибка декодирования: {e}"))),
             };
 
             let spec = decoded.spec();

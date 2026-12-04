@@ -245,7 +245,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             "Куда добавить трек"
         }
     };
-    if let Some(status) = app.ytm.account.status {
+    if let Some(status) = app
+        .ytm
+        .account
+        .status
+        .or_else(|| app.ytm.account.session.connection_status())
+    {
         rows.push(Row::new(status));
     }
     if submit {

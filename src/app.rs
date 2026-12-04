@@ -18,14 +18,14 @@ use crate::core::library::{LibraryEvent, index::deduplicate_roots};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
 use crate::core::queue::{QueueSource, QueueState};
 use crate::core::stream::youtube::{
-    ResolveRequest, ResolveResponse, StreamRequest, StreamResult, find_js_runtime, find_yt_dlp,
-    spawn_resolver, spawn_stream_worker,
+    CancelOnDrop, ResolveRequest, ResolveResponse, StreamRequest, StreamResult, spawn_resolver,
+    spawn_stream_worker,
 };
 use crate::core::types::{
     AudioCommand, AudioEvent, OutputMode, PlaybackSnapshot, PlayerView, RadioStation, RequestId,
     SortDir, SortField, SourceTab, TrackId, TrackMeta, TrackSource, TransportState,
 };
-use crate::core::ytm::model::{YtmCapabilities, YtmItem};
+use crate::core::ytm::model::YtmItem;
 use crate::core::ytm::worker::{CatalogRequest, CatalogResponse};
 use crate::ui::hitboxes::HitboxRegistry;
 use crate::ui::settings::SettingsState;
@@ -149,10 +149,10 @@ impl App {
             config.output_mode,
         )?;
         let mut app = Self::with_audio(config, audio, AudioAnalyzer::new(analysis_cons, out_rate));
-        app.ytm.capabilities = YtmCapabilities {
-            helper: find_yt_dlp().is_some(),
-            runtime: find_js_runtime(),
-        };
+        app.ytm.capabilities.checking = app
+            .stream_req_tx
+            .try_send(StreamRequest::YtProbeHelper)
+            .is_ok();
         app.folder_presets = suggested_music_folders();
         app.show_folder_picker = show_folder_picker;
         app.status_msg = startup_status.map(|message| (message, Instant::now()));
@@ -325,27 +325,47 @@ impl App {
         let mut refresh_library = false;
         while let Ok(res) = self.stream_res_rx.try_recv() {
             match res {
-                StreamResult::YtDownload { generation, result } => {
-                    // A completed download changes the library even if the account changed.
-                    if let Ok((_, folder)) = &result {
-                        refresh_library |= self.roots.iter().any(|root| folder.starts_with(root));
+                StreamResult::YtDownload {
+                    generation,
+                    job,
+                    result,
+                } => {
+                    if self
+                        .ytm
+                        .download
+                        .as_ref()
+                        .is_some_and(|(active, _)| *active == job)
+                    {
+                        self.ytm.download = None;
+                    }
+                    if let Ok(file) = &result {
+                        refresh_library |= !file.already_present
+                            && self.roots.iter().any(|root| {
+                                file.path.starts_with(root)
+                                    || root
+                                        .canonicalize()
+                                        .is_ok_and(|root| file.path.starts_with(root))
+                            });
                     }
                     if generation == self.ytm.session_generation {
                         match result {
-                            Ok((title, path)) => {
-                                self.set_status(format!("Скачано: {title} → {}", path.display()))
+                            Ok(file) if file.already_present => {
+                                self.set_status(format!("Файл уже есть · {}", file.path.display()))
+                            }
+                            Ok(file) => {
+                                self.set_status(format!("Скачано · {}", file.path.display()))
                             }
                             Err(message) => self.set_status(message),
                         }
                     }
                 }
-                StreamResult::YtHelperInstalled(path) => {
+                StreamResult::YtHelperProbed(capabilities) => self.ytm.capabilities = capabilities,
+                StreamResult::YtHelperInstalled(capabilities) => {
                     self.ytm.helper_installing = false;
                     self.ytm.helper_error = None;
-                    self.ytm.capabilities.helper = true;
-                    self.ytm.capabilities.runtime = find_js_runtime();
+                    self.ytm.capabilities = capabilities;
                     self.ytm.playback_error = None;
-                    self.set_status(format!("yt-dlp установлен: {}", path.display()));
+                    self.set_status("yt-dlp установлен");
                 }
                 StreamResult::RadioSearchDone(stations) => {
                     self.radio_busy = false;
@@ -401,12 +421,13 @@ impl App {
                     track_id,
                     request_id,
                 } => self.handle_end_event(request_id, track_id),
-                AudioEvent::SourceExpired {
+                AudioEvent::SourceFailed {
+                    error,
                     request_id,
                     track_id,
                     position_ms,
                     autoplay,
-                } => self.handle_expired(request_id, track_id, position_ms, autoplay),
+                } => self.handle_source_failed(error, request_id, track_id, position_ms, autoplay),
                 AudioEvent::StreamMetadata { title } => {
                     if let Some(ref mut meta) = self.stream_now_playing
                         && self.snapshot.track_id == Some(meta.id)
@@ -814,25 +835,61 @@ impl App {
         if self.active_tab != SourceTab::YouTube {
             return;
         }
+        if self.ytm.download.is_some() {
+            self.cancel_ytm_download();
+            self.set_status("Отменяю скачивание…");
+            return;
+        }
         let Some(YtmItem::Track { item, .. }) = self.ytm.selected().cloned() else {
             return;
         };
-        let dest = self
+        let dest_dir = self
             .roots
             .first()
             .cloned()
             .unwrap_or_else(|| PathBuf::from("."));
-        self.set_status(format!("Скачиваю «{}» в {}...", item.title, dest.display()));
-        let _ = self.stream_req_tx.try_send(StreamRequest::YtDownload {
-            session: self.ytm.account.session.clone(),
-            generation: self.ytm.session_generation,
-            item,
-            dest_dir: dest,
-        });
+        let job = self.alloc_req();
+        let cancel = CancelOnDrop::default();
+        if self
+            .stream_req_tx
+            .try_send(StreamRequest::YtDownload {
+                session: self.ytm.account.session.clone(),
+                generation: self.ytm.session_generation,
+                item,
+                dest_dir,
+                job,
+                cancel: cancel.flag(),
+            })
+            .is_ok()
+        {
+            self.ytm.playback_error = None;
+            self.ytm.download = Some((job, cancel));
+        } else {
+            self.set_status("Скачивание занято. Повтори попытку");
+        }
+    }
+
+    pub fn ytm_download_status(&self) -> Option<&'static str> {
+        self.ytm.download.as_ref().map(|(_, cancel)| {
+            if cancel.is_cancelled() {
+                "Отменяю скачивание…"
+            } else {
+                "Скачиваю аудио… [D] Отмена"
+            }
+        })
+    }
+
+    fn cancel_ytm_download(&self) {
+        if let Some((_, cancel)) = &self.ytm.download {
+            cancel.cancel();
+        }
     }
 
     pub fn install_yt_dlp(&mut self) {
-        if self.ytm.helper_installing || self.ytm.capabilities.helper {
+        if self.ytm.helper_installing
+            || self.ytm.capabilities.helper
+            || self.ytm.capabilities.checking
+        {
             return;
         }
         self.ytm.playback_error = None;
@@ -1019,7 +1076,18 @@ impl App {
 
     pub fn shutdown(&mut self) -> Option<&str> {
         self.scan_cancel.store(true, Ordering::Relaxed);
+        self.cancel_ytm_download();
+        self.transport = transport::Transport::default();
         self.persist_config();
+        if let Some((job, _)) = &self.ytm.download {
+            let deadline = Instant::now() + std::time::Duration::from_secs(1);
+            while let Ok(result) = self.stream_res_rx.recv_deadline(deadline) {
+                if matches!(result, StreamResult::YtDownload { job: finished, .. } if finished == *job)
+                {
+                    break;
+                }
+            }
+        }
         self.audio.shutdown();
         self.config_save_error.as_deref()
     }

@@ -4,10 +4,14 @@ use super::oauth::{Credentials, OAuth, Tokens};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ApiError {
     Denied,
+    Http(u16),
+    CookiesExpired,
+    Network,
     Uncertain,
     Invalid,
     Cancelled,
@@ -17,6 +21,12 @@ impl ApiError {
     pub fn status(self) -> YtmShelfStatus {
         match self {
             Self::Denied => YtmShelfStatus::AccessDenied,
+            Self::Http(401) => YtmShelfStatus::Unauthorized,
+            Self::Http(403) => YtmShelfStatus::Forbidden,
+            Self::Http(429) => YtmShelfStatus::RateLimited,
+            Self::Http(code) => YtmShelfStatus::Http(code),
+            Self::CookiesExpired => YtmShelfStatus::CookiesExpired,
+            Self::Network => YtmShelfStatus::Network,
             Self::Invalid => YtmShelfStatus::ChangedSchema,
             Self::Uncertain => YtmShelfStatus::Failed("Сервис YouTube не ответил".into()),
             Self::Cancelled => YtmShelfStatus::Failed("Сессия завершена".into()),
@@ -28,12 +38,18 @@ impl ApiError {
 enum Refresh {
     Available,
     Running,
-    Used,
+    Failed(ApiError, Option<Instant>),
+}
+
+struct TokenState {
+    tokens: Tokens,
+    generation: u64,
+    refresh: Refresh,
 }
 
 pub struct OAuthSession {
     pub credentials: Credentials,
-    state: Mutex<(Tokens, Refresh)>,
+    state: Mutex<TokenState>,
     refresh_finished: Condvar,
     changed: AtomicBool,
 }
@@ -42,18 +58,22 @@ impl OAuthSession {
     pub fn new(credentials: Credentials, tokens: Tokens) -> Self {
         Self {
             credentials,
-            state: Mutex::new((tokens, Refresh::Available)),
+            state: Mutex::new(TokenState {
+                tokens,
+                generation: 0,
+                refresh: Refresh::Available,
+            }),
             refresh_finished: Condvar::new(),
             changed: AtomicBool::new(false),
         }
     }
 
     pub fn tokens(&self) -> Tokens {
-        self.state.lock().unwrap().0.clone()
+        self.state.lock().unwrap().tokens.clone()
     }
 
     pub fn writable(&self) -> bool {
-        self.state.lock().unwrap().0.writable()
+        self.state.lock().unwrap().tokens.writable()
     }
 
     pub fn take_changed(&self) -> bool {
@@ -63,37 +83,42 @@ impl OAuthSession {
     fn access(
         &self,
         oauth: &OAuth<'_>,
-        after_unauthorized: Option<&str>,
-    ) -> Result<Tokens, ApiError> {
+        after_unauthorized: Option<u64>,
+    ) -> Result<(Tokens, u64), ApiError> {
         let state = self.state.lock().unwrap();
         let mut state = self
             .refresh_finished
-            .wait_while(state, |state| state.1 == Refresh::Running)
+            .wait_while(state, |state| state.refresh == Refresh::Running)
             .unwrap();
         let needs_refresh = after_unauthorized.map_or_else(
-            || state.0.expires_at <= unix_time().saturating_add(30),
-            |previous| state.0.access_token == previous,
+            || state.tokens.expires_at <= unix_time(),
+            |previous| state.generation == previous,
         );
         if !needs_refresh {
-            return Ok(state.0.clone());
+            return Ok((state.tokens.clone(), state.generation));
         }
-        if state.1 == Refresh::Used {
-            return Err(ApiError::Denied);
+        if let Refresh::Failed(error, retry_at) = state.refresh
+            && retry_at.is_none_or(|retry_at| Instant::now() < retry_at)
+        {
+            return Err(error);
         }
-        state.1 = Refresh::Running;
-        let old = state.0.clone();
+        state.refresh = Refresh::Running;
+        let old = state.tokens.clone();
         drop(state);
-        let refreshed = oauth
-            .refresh(&self.credentials, &old)
-            .map_err(|_| ApiError::Denied);
+        let refreshed = oauth.refresh(&self.credentials, &old);
         let mut state = self.state.lock().unwrap();
         if let Ok(tokens) = &refreshed {
-            state.0 = tokens.clone();
+            state.tokens = tokens.clone();
+            state.generation = state.generation.wrapping_add(1);
+            state.refresh = Refresh::Available;
             self.changed.store(true, Ordering::Release);
+        } else if let Err(error) = &refreshed {
+            let retry_at = (!matches!(error, ApiError::Http(401 | 403)))
+                .then(|| Instant::now() + Duration::from_secs(2));
+            state.refresh = Refresh::Failed(*error, retry_at);
         }
-        state.1 = Refresh::Used;
         self.refresh_finished.notify_all();
-        refreshed
+        refreshed.map(|tokens| (tokens, state.generation))
     }
 }
 
@@ -155,16 +180,14 @@ impl<'a> DataApi<'a> {
             self.check()?;
             Ok(self.agent.run(request))
         };
-        let tokens = self.session.access(&self.oauth, None)?;
+        let (tokens, generation) = self.session.access(&self.oauth, None)?;
         if method != "GET" && !tokens.writable() {
             return Err(ApiError::Denied);
         }
         let response = match send(&tokens)? {
             Err(ureq::Error::StatusCode(401)) => {
                 self.check()?;
-                let refreshed = self
-                    .session
-                    .access(&self.oauth, Some(&tokens.access_token))?;
+                let (refreshed, _) = self.session.access(&self.oauth, Some(generation))?;
                 if method != "GET" && !refreshed.writable() {
                     return Err(ApiError::Denied);
                 }
@@ -214,7 +237,7 @@ impl<'a> DataApi<'a> {
         }
         let root = self.call("GET", endpoint, &query, None)?;
         let rows = root["items"].as_array().ok_or(ApiError::Invalid)?;
-        let items = rows
+        let items: Vec<_> = rows
             .iter()
             .filter_map(|row| {
                 let id = row.get("id")?.as_str()?;
@@ -254,6 +277,9 @@ impl<'a> DataApi<'a> {
                 Some(item)
             })
             .collect();
+        if !rows.is_empty() && items.is_empty() {
+            return Err(ApiError::Invalid);
+        }
         Ok(YtmPage {
             title: title.into(),
             shelves: vec![YtmShelf {
@@ -310,10 +336,14 @@ pub fn decode(
 ) -> Result<Value, ApiError> {
     let mut response = match result {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(400..=499)) => return Err(ApiError::Denied),
-        Err(_) => return Err(ApiError::Uncertain),
+        Err(ureq::Error::StatusCode(code)) => return Err(ApiError::Http(code)),
+        Err(_) => return Err(ApiError::Network),
     };
-    if response.status().as_u16() == 204
+    let code = response.status().as_u16();
+    if !(200..300).contains(&code) {
+        return Err(ApiError::Http(code));
+    }
+    if code == 204
         || response
             .headers()
             .get("content-length")
@@ -326,11 +356,19 @@ pub fn decode(
         .with_config()
         .limit(8 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|_| ApiError::Uncertain)?;
+        .map_err(|_| ApiError::Network)?;
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice(&bytes).map_err(|_| ApiError::Invalid)
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| ApiError::Invalid)?;
+    if let Some(code) = value
+        .pointer("/error/code")
+        .and_then(Value::as_u64)
+        .and_then(|code| u16::try_from(code).ok())
+    {
+        return Err(ApiError::Http(code));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -340,7 +378,7 @@ mod tests {
 
     #[test]
     fn unauthorized_read_refreshes_once_and_refresh_can_reduce_scope() {
-        let (base, worker) = server(4, |index, request| match index {
+        let (base, worker) = server(6, |index, request| match index {
             0 => {
                 assert_eq!(request.header("Authorization"), Some("Bearer old"));
                 (401, Value::Null)
@@ -360,8 +398,16 @@ mod tests {
                     json!({"items": [{"snippet": {"title": "After refresh"}}]}),
                 )
             }
-            _ => {
+            3 => {
                 assert_eq!(request.header("Authorization"), Some("Bearer new"));
+                (401, Value::Null)
+            }
+            4 => {
+                assert_eq!(request.target, "/token");
+                (200, json!({"access_token": "newer", "expires_in": 3600}))
+            }
+            _ => {
+                assert_eq!(request.header("Authorization"), Some("Bearer newer"));
                 (401, Value::Null)
             }
         });
@@ -395,7 +441,48 @@ mod tests {
             api.mutate(&Mutation::Create("Fixture".into())),
             Err(ApiError::Denied)
         );
-        assert_eq!(api.account(), Err(ApiError::Denied));
+        assert_eq!(api.account(), Err(ApiError::Http(401)));
+        assert_eq!(session.tokens().access_token, "newer");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn each_expired_oauth_token_set_refreshes_once_across_parallel_callers() {
+        let (base, worker) = server(2, |index, request| {
+            assert_eq!(request.target, "/token");
+            (
+                200,
+                json!({"access_token": format!("renewed-{index}"), "expires_in": 3600}),
+            )
+        });
+        let agent = innertube::agent();
+        let oauth = OAuth::fixture(&agent, &base);
+        let session = OAuthSession::new(
+            Credentials {
+                client_id: "id".into(),
+                client_secret: "secret".into(),
+            },
+            Tokens {
+                access_token: "expired".into(),
+                refresh_token: Some("fixture".into()),
+                scope: WRITE_SCOPE.into(),
+                expires_at: 0,
+            },
+        );
+        for round in 0..2 {
+            session.state.lock().unwrap().tokens.expires_at = 0;
+            let barrier = std::sync::Barrier::new(6);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let (tokens, generation) = session.access(&oauth, None).unwrap();
+                        assert_eq!(tokens.access_token, format!("renewed-{round}"));
+                        assert_eq!(generation, round + 1);
+                    });
+                }
+            });
+        }
         worker.join().unwrap();
     }
 

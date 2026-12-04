@@ -25,6 +25,22 @@ pub struct MusicApi<'a> {
     base: &'a str,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct MusicAccount {
+    pub name: String,
+    channel_id: Option<String>,
+}
+
+impl MusicAccount {
+    pub fn same_channel(&self, other: &Self) -> bool {
+        self.channel_id.is_some() && self.channel_id == other.channel_id
+    }
+
+    pub fn same_name_without_channel_id(&self, other: &Self) -> bool {
+        (self.channel_id.is_none() || other.channel_id.is_none()) && self.name == other.name
+    }
+}
+
 impl<'a> MusicApi<'a> {
     pub fn new(
         agent: &'a ureq::Agent,
@@ -37,6 +53,12 @@ impl<'a> MusicApi<'a> {
             cancelled,
             base: ORIGIN,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(mut self, base: &'a str) -> Self {
+        self.base = base;
+        self
     }
 
     pub fn page(
@@ -107,7 +129,7 @@ impl<'a> MusicApi<'a> {
             payload = json!({});
         }
         let root = self
-            .call(endpoint, payload, token)
+            .call(endpoint, payload, token, true)
             .map_err(ApiError::status)?;
         let mut page = super::parse::page(endpoint, &root)?;
         if *target == BrowseTarget::Library {
@@ -123,6 +145,7 @@ impl<'a> MusicApi<'a> {
         endpoint: &str,
         mut payload: Value,
         token: Option<&Continuation>,
+        select_account: bool,
     ) -> Result<Value, ApiError> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(ApiError::Cancelled);
@@ -139,32 +162,68 @@ impl<'a> MusicApi<'a> {
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", version);
         if let Some(cookies) = self.cookies {
-            let (cookie, authorization, auth_user) = cookies
-                .headers(&path, unix_time())
-                .ok_or(ApiError::Denied)?;
+            let (cookie, authorization, auth_user) =
+                cookies.headers(&path, unix_time()).ok_or_else(|| {
+                    if cookies.current() {
+                        ApiError::Http(401)
+                    } else {
+                        ApiError::CookiesExpired
+                    }
+                })?;
             request = request
                 .header("Cookie", cookie)
                 .header("Authorization", authorization)
-                .header("X-Goog-AuthUser", auth_user)
                 .header("X-Origin", ORIGIN);
+            if select_account {
+                request = request.header("X-Goog-AuthUser", auth_user);
+            }
         }
         if let Some(token) = token {
             request = request
                 .query("continuation", &token.0)
                 .query("ctoken", &token.0);
         }
-        decode(request.send_json(payload))
+        let reply = decode(request.send_json(payload));
+        if self.cookies.is_none() {
+            return reply;
+        }
+        match reply {
+            Err(ApiError::Http(401)) => Err(ApiError::CookiesExpired),
+            Ok(root)
+                if root
+                    .pointer("/responseContext/mainAppWebResponseContext/loggedOut")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                    || root
+                        .pointer("/playabilityStatus/status")
+                        .and_then(Value::as_str)
+                        == Some("LOGIN_REQUIRED") =>
+            {
+                Err(ApiError::CookiesExpired)
+            }
+            other => other,
+        }
     }
 
-    pub fn account(&self) -> Result<String, ApiError> {
-        fn find(node: &Value) -> Option<String> {
+    pub fn account(&self, select_account: bool) -> Result<MusicAccount, ApiError> {
+        fn find(node: &Value) -> Option<MusicAccount> {
             if let Some(header) = node.get("activeAccountHeaderRenderer") {
                 let name = &header["accountName"];
-                return name["simpleText"]
+                let name = name["simpleText"]
                     .as_str()
                     .or_else(|| name["runs"][0]["text"].as_str())
                     .filter(|name| !name.trim().is_empty())
+                    .map(str::to_owned)?;
+                let channel_id = header["channelId"]
+                    .as_str()
+                    .or_else(|| {
+                        header
+                            .pointer("/navigationEndpoint/browseEndpoint/browseId")?
+                            .as_str()
+                    })
+                    .filter(|id| id.starts_with("UC"))
                     .map(str::to_owned);
+                return Some(MusicAccount { name, channel_id });
             }
             if let Some(array) = node.as_array() {
                 array.iter().find_map(find)
@@ -175,8 +234,8 @@ impl<'a> MusicApi<'a> {
         if self.cookies.is_none() {
             return Err(ApiError::Denied);
         }
-        let root = self.call("account/account_menu", json!({}), None)?;
-        find(&root).ok_or(ApiError::Denied)
+        let root = self.call("account/account_menu", json!({}), None, select_account)?;
+        find(&root).ok_or(ApiError::Invalid)
     }
 
     pub fn mutate(&self, action: &Mutation) -> Result<(), ApiError> {
@@ -219,7 +278,7 @@ impl<'a> MusicApi<'a> {
             ),
             _ => return Err(ApiError::Denied),
         };
-        let response = self.call(endpoint, payload, None)?;
+        let response = self.call(endpoint, payload, None, true)?;
         if response.get("error").is_some() || response["status"] == "STATUS_FAILED" {
             return Err(ApiError::Denied);
         }
@@ -319,6 +378,59 @@ pub fn direct_audio(root: &Value) -> Option<DirectAudio<'_>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn search_preserves_empty_schema_http_and_network_failures() {
+        use crate::core::ytm::test_http::server;
+        let (base, worker) = server(7, |index, _| match index {
+            0 => (
+                200,
+                json!({"contents": {"musicShelfRenderer": {"contents": []}}}),
+            ),
+            1 => (200, json!({"different": []})),
+            2 => (401, json!({})),
+            3 => (403, json!({})),
+            4 => (429, json!({})),
+            5 => (200, json!({"error": {"code": 429}})),
+            6 => (401, json!({})),
+            _ => unreachable!(),
+        });
+        let agent = agent();
+        let cancel = AtomicBool::new(false);
+        let jar = CookieJar::fixture();
+        let guest = MusicApi::new(&agent, None, &cancel).at(&base);
+        let search = BrowseTarget::Search("fixture".into());
+        for expected in [
+            YtmShelfStatus::Empty,
+            YtmShelfStatus::ChangedSchema,
+            YtmShelfStatus::Unauthorized,
+            YtmShelfStatus::Forbidden,
+            YtmShelfStatus::RateLimited,
+            YtmShelfStatus::RateLimited,
+        ] {
+            assert_eq!(guest.page(&search, None).unwrap_err(), expected);
+        }
+        let signed_in = MusicApi::new(&agent, Some(&jar), &cancel).at(&base);
+        assert_eq!(
+            signed_in.page(&search, None).unwrap_err(),
+            YtmShelfStatus::CookiesExpired
+        );
+        worker.join().unwrap();
+
+        let timeout_agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_millis(100)))
+            .build()
+            .new_agent();
+        let slow = crate::core::stream::http_source::tests::Server::start(|_| {
+            std::thread::sleep(Duration::from_millis(200));
+            Vec::new()
+        });
+        let music = MusicApi::new(&timeout_agent, None, &cancel).at(&slow.url);
+        assert_eq!(
+            music.page(&search, None).unwrap_err(),
+            YtmShelfStatus::Network
+        );
+    }
 
     #[test]
     fn mixed_search_sends_partial_query_without_type_filter() {
@@ -447,7 +559,7 @@ mod tests {
             cancelled: &cancel,
             base: &base,
         };
-        assert_eq!(music.account().unwrap(), "Fixture Music account");
+        assert_eq!(music.account(true).unwrap().name, "Fixture Music account");
         music
             .mutate(&Mutation::Create("Fixture title".into()))
             .unwrap();

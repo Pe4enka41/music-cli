@@ -34,6 +34,7 @@ pub enum HitAction {
     YtmWave,
     YtmCollections,
     YtmOpenSettings,
+    YtmGuestSearch,
     YtmCollectionAction(CollectionAction),
     YtmDialogField(usize),
     YtmDialogSubmit,

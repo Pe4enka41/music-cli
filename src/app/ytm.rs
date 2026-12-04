@@ -20,6 +20,7 @@ pub struct BrowserPage {
     pub wave_focused: bool,
     pub mood_scroll: usize,
     pub status: YtmShelfStatus,
+    guest_search: bool,
 }
 
 impl BrowserPage {
@@ -36,6 +37,7 @@ impl BrowserPage {
             grid_columns: 1,
             mood_scroll: 0,
             status: YtmShelfStatus::Idle,
+            guest_search: false,
         }
     }
 
@@ -85,6 +87,8 @@ impl BrowserPage {
 
 pub struct YtmState {
     pub account: AccountState,
+    pub(super) download: Option<(u64, crate::core::stream::youtube::CancelOnDrop)>,
+    pub(super) resolved_cache: crate::core::stream::youtube::ResolvedCache,
     pub current: BrowserPage,
     history: Vec<BrowserPage>,
     pub search: TextField,
@@ -110,6 +114,8 @@ impl Default for YtmState {
     fn default() -> Self {
         Self {
             account: AccountState::default(),
+            download: None,
+            resolved_cache: Default::default(),
             current: BrowserPage::new(BrowseTarget::Home, BrowseTarget::Home, None),
             history: Vec::new(),
             search: TextField::default(),
@@ -192,6 +198,40 @@ impl App {
         }
     }
 
+    pub fn can_retry_ytm_search_as_guest(&self) -> bool {
+        matches!(self.ytm.current.target, BrowseTarget::Search(_))
+            && !self.ytm.current.guest_search
+            && (matches!(self.ytm.current.status, YtmShelfStatus::CookiesExpired)
+                || (self.ytm.account.session.cookies().is_some()
+                    && matches!(
+                        self.ytm.current.status,
+                        YtmShelfStatus::Unauthorized | YtmShelfStatus::Forbidden
+                    )))
+    }
+
+    pub fn retry_ytm_search_as_guest(&mut self) {
+        if self.can_retry_ytm_search_as_guest() {
+            self.ytm.current.guest_search = true;
+            self.hitboxes.invalidate();
+            self.request_ytm_page();
+        }
+    }
+
+    pub(super) fn show_expired_ytm_search(&mut self, query: String) {
+        self.ytm.pending_page = None;
+        self.ytm.page_key += 1;
+        self.ytm.current = BrowserPage::new(BrowseTarget::Search(query), BrowseTarget::Home, None);
+        self.ytm.current.status = YtmShelfStatus::CookiesExpired;
+    }
+
+    fn catalog_session(&self) -> crate::core::ytm::session::Session {
+        if self.ytm.current.guest_search {
+            crate::core::ytm::session::Session::Guest
+        } else {
+            self.ytm.account.session.clone()
+        }
+    }
+
     fn request_ytm_page(&mut self) {
         let target = self.ytm.current.target.clone();
         let key = self.ytm_key(target, self.ytm.page_key);
@@ -200,7 +240,7 @@ impl App {
         if self
             .catalog_tx
             .try_send(CatalogRequest {
-                session: self.ytm.account.session.clone(),
+                session: self.catalog_session(),
                 key,
                 continuation: None,
             })
@@ -543,7 +583,7 @@ impl App {
         if self
             .catalog_tx
             .try_send(CatalogRequest {
-                session: self.ytm.account.session.clone(),
+                session: self.catalog_session(),
                 key: key.clone(),
                 continuation: Some(token),
             })
