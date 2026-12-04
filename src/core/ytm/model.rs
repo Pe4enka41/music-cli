@@ -1,7 +1,7 @@
-use crate::core::types::YtTrackItem;
+use crate::core::{diagnostics::redact, types::YtTrackItem};
 use url::Url;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BrowseTarget {
     Home,
     Explore,
@@ -21,6 +21,27 @@ pub enum BrowseTarget {
     DataPlaylist(String),
     Library,
     Likes,
+}
+
+impl std::fmt::Debug for BrowseTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Home => formatter.write_str("Home"),
+            Self::Explore => formatter.write_str("Explore"),
+            Self::Search(query) => formatter
+                .debug_tuple("Search")
+                .field(&redact(query))
+                .finish(),
+            Self::Browse { id, .. } => formatter.debug_tuple("Browse").field(id).finish(),
+            Self::Playlist(id) => formatter.debug_tuple("Playlist").field(id).finish(),
+            Self::Video(id) => formatter.debug_tuple("Video").field(id).finish(),
+            Self::Watch { video_id, .. } => formatter.debug_tuple("Watch").field(video_id).finish(),
+            Self::Wave => formatter.write_str("Wave"),
+            Self::DataPlaylist(id) => formatter.debug_tuple("DataPlaylist").field(id).finish(),
+            Self::Library => formatter.write_str("Library"),
+            Self::Likes => formatter.write_str("Likes"),
+        }
+    }
 }
 
 impl BrowseTarget {
@@ -125,7 +146,7 @@ pub enum Mutation {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum YtmItem {
     Track {
         video_id: String,
@@ -140,6 +161,19 @@ pub enum YtmItem {
         target: BrowseTarget,
         editable: bool,
     },
+}
+
+impl std::fmt::Debug for YtmItem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Track { item, .. } => formatter.debug_tuple("Track").field(item).finish(),
+            Self::Collection { title, target, .. } => formatter
+                .debug_struct("Collection")
+                .field("title", &redact(title))
+                .field("target", target)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl YtmItem {
@@ -165,8 +199,14 @@ impl YtmItem {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Continuation(pub String);
+
+impl std::fmt::Debug for Continuation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Continuation([redacted])")
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct YtmShelf {

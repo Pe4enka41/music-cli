@@ -20,7 +20,7 @@ pub struct Thumbnail {
     pub rgba: Arc<RgbaImage>,
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct ThumbnailKey {
     url: String,
     side: u16,
@@ -261,7 +261,7 @@ mod tests {
         let next = || calls.recv_timeout(Duration::from_secs(2)).unwrap();
         let first = next();
         let second = next();
-        assert_ne!(first, second);
+        assert!(first != second);
         for key in [first, second] {
             assert!(visible.contains(&key.url.as_str()));
             assert_eq!(key.side, SMALL_SIDE);

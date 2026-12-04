@@ -35,7 +35,12 @@ impl LiveIcySource {
             .get(&url)
             .header("Icy-MetaData", "1")
             .call()
-            .map_err(|e| format!("Не удалось подключиться к радио: {e}"))?;
+            .map_err(|error| {
+                format!(
+                    "Не удалось подключиться к радио: {}",
+                    crate::core::diagnostics::redact(&error.to_string())
+                )
+            })?;
 
         let mime_hint = resp
             .headers()

@@ -89,7 +89,10 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         Line::from(vec![
             Span::styled("/ ", Style::default().fg(Color::Cyan)),
-            Span::styled(field.as_str(), Style::default().fg(Color::White)),
+            Span::styled(
+                crate::core::diagnostics::redact(field.as_str()),
+                Style::default().fg(Color::White),
+            ),
         ])
     };
 

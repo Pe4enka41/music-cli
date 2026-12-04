@@ -125,7 +125,6 @@ impl HitboxRegistry {
         self.hit(self.pointer?, modal).map(|target| &target.action)
     }
 
-    #[cfg(test)]
     pub fn target(&self, action: &HitAction) -> Option<&HitTarget> {
         self.targets.iter().find(|target| &target.action == action)
     }

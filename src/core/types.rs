@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use crate::core::diagnostics::redact;
 use crate::core::queue::QueueTransition;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -26,25 +27,23 @@ pub enum TrackSource {
 impl std::fmt::Debug for TrackSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Local(path) => formatter.debug_tuple("Local").field(path).finish(),
+            Self::Local(path) => formatter
+                .debug_tuple("Local")
+                .field(&redact(&path.to_string_lossy()))
+                .finish(),
             Self::HttpVod { ext, .. } => formatter
                 .debug_struct("HttpVod")
-                .field("ext", ext)
+                .field("ext", &redact(ext))
                 .finish_non_exhaustive(),
-            Self::LiveStream {
-                station_name,
-                station_uuid,
-                ..
-            } => formatter
+            Self::LiveStream { station_name, .. } => formatter
                 .debug_struct("LiveStream")
-                .field("station_name", station_name)
-                .field("station_uuid", station_uuid)
+                .field("station_name", &redact(station_name))
                 .finish_non_exhaustive(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct YtTrackItem {
     pub id: String,
     pub title: String,
@@ -54,7 +53,18 @@ pub struct YtTrackItem {
     pub thumbnail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl std::fmt::Debug for YtTrackItem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("YtTrackItem")
+            .field("id", &redact(&self.id))
+            .field("title", &redact(&self.title))
+            .field("duration_ms", &self.duration_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadioStation {
     pub uuid: String,
     pub name: String,
@@ -63,6 +73,16 @@ pub struct RadioStation {
     pub codec: String,
     pub bitrate: u32,
     pub tags: String,
+}
+
+impl std::fmt::Debug for RadioStation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RadioStation")
+            .field("name", &redact(&self.name))
+            .field("bitrate", &self.bitrate)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -383,7 +403,7 @@ impl RepeatMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SourceTab {
     #[default]
     Local,
@@ -478,7 +498,7 @@ impl VisualizerMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PlayerView {
     #[default]
     Split,

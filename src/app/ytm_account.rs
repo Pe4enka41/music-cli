@@ -36,6 +36,11 @@ pub enum CollectionAction {
 
 pub enum Dialog {
     Edit(Form),
+    ConfirmBrowser {
+        browser: Browser,
+        profile: String,
+        user: u16,
+    },
     Waiting {
         code: Option<UserCode>,
     },
@@ -236,6 +241,11 @@ impl App {
         if action == AccountAction::Save {
             self.config.ytm_save_session = !self.config.ytm_save_session;
             self.persist_config();
+            if self.config_save_error.is_some() {
+                self.config.ytm_save_session = !self.config.ytm_save_session;
+                self.ytm.account.status = Some("Не удалось сохранить настройку сессии");
+                return;
+            }
             self.save_ytm_session();
             return;
         }
@@ -460,22 +470,40 @@ impl App {
                         let Ok(user) = field(1).parse::<u16>() else {
                             return invalid(self, form, "Укажи номер аккаунта, по умолчанию 0");
                         };
-                        let login = if matches!(form.kind, FormKind::Browser) {
-                            Login::Browser(Browser::ALL[form.choice], field(0).into(), user)
+                        if matches!(form.kind, FormKind::Browser) {
+                            self.ytm.account.dialog = Some(Dialog::ConfirmBrowser {
+                                browser: Browser::ALL[form.choice],
+                                profile: field(0).into(),
+                                user,
+                            });
                         } else {
                             let path = form.fields[0].path_on_submit();
                             if path.is_empty() {
                                 return invalid(self, form, "Укажи путь к cookies.txt");
                             }
-                            Login::File(crate::config::expand_user_path(path), user)
-                        };
-                        self.start_ytm_login(login, true);
+                            self.start_ytm_login(
+                                Login::File(crate::config::expand_user_path(path), user),
+                                true,
+                            );
+                        }
                     }
                 }
             }
             other => self.ytm.account.dialog = other,
         }
         self.hitboxes.invalidate();
+    }
+
+    pub fn confirm_browser_import(&mut self) {
+        if matches!(self.ytm.account.dialog, Some(Dialog::ConfirmBrowser { .. }))
+            && let Some(Dialog::ConfirmBrowser {
+                browser,
+                profile,
+                user,
+            }) = self.ytm.account.dialog.take()
+        {
+            self.start_ytm_login(Login::Browser(browser, profile, user), true);
+        }
     }
 
     fn start_ytm_edit(&mut self, action: Mutation) {

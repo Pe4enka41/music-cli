@@ -90,7 +90,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             page.width.saturating_sub(10),
             page.height,
         );
-        frame.render_widget(Paragraph::new(title).style(Style::new().fg(DIM)), rect);
+        frame.render_widget(
+            Paragraph::new(crate::core::diagnostics::redact(title)).style(Style::new().fg(DIM)),
+            rect,
+        );
     }
     if moods {
         draw_moods(frame, app, mood_row);
@@ -167,7 +170,10 @@ fn draw_search(frame: &mut Frame, app: &mut App, area: Rect) {
     } else if search.as_str().is_empty() {
         Line::styled(" / поиск…", Style::new().fg(DIM))
     } else {
-        Line::from(format!(" / {}", search.as_str()))
+        Line::from(format!(
+            " / {}",
+            crate::core::diagnostics::redact(search.as_str())
+        ))
     };
     let border = if app.search_focused { ACCENT } else { EDGE };
     frame.render_widget(
@@ -603,6 +609,9 @@ mod tests {
                     .is_none()
             );
             event(&mut app, KeyCode::Char('2'));
+            assert!(!app.showing_ytm());
+            assert_eq!(app.view_mode, PlayerView::CoverLyrics);
+            event(&mut app, KeyCode::Esc);
             assert!(app.showing_ytm());
             assert_eq!(app.ytm.current.card(), 6);
             draw(&mut terminal, &mut app);

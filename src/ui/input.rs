@@ -200,6 +200,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             app.search_focused = true;
         }
         KeyCode::Esc => {
+            if app.close_ytm_player_view() {
+                return;
+            }
             if app.view_mode != PlayerView::Split {
                 app.show_split();
             } else if !app.search_field().as_str().is_empty() {
@@ -390,7 +393,16 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 crate::ui::ytm_account::click_collection(app, action)
             }
             HitAction::YtmDialogField(index) => crate::ui::ytm_account::click_field(app, index),
-            HitAction::YtmDialogSubmit => app.submit_ytm_dialog(),
+            HitAction::YtmDialogSubmit => {
+                if matches!(
+                    app.ytm.account.dialog,
+                    Some(crate::app::ytm_account::Dialog::ConfirmBrowser { .. })
+                ) {
+                    app.confirm_browser_import();
+                } else {
+                    app.submit_ytm_dialog();
+                }
+            }
             HitAction::YtmDialogCancel => app.cancel_ytm_dialog(),
             HitAction::YtmBack => app.ytm_back(),
             HitAction::YtmCard(shelf, card) => {
@@ -469,8 +481,52 @@ mod tests {
         assert_eq!(app.view_mode, PlayerView::CoverLyrics);
 
         press(&mut app, KeyCode::Char('2'));
+        assert!(!app.showing_ytm());
+        assert_eq!(app.view_mode, PlayerView::CoverLyrics);
+        press(&mut app, KeyCode::Esc);
         assert!(app.showing_ytm());
-        assert_eq!(app.view_mode, PlayerView::Split);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.view_mode, PlayerView::CoverLyrics);
+    }
+
+    #[test]
+    fn repeated_source_keys_keep_the_current_list_search_and_layout() {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        for (key, tab) in [
+            ('1', SourceTab::Local),
+            ('2', SourceTab::YouTube),
+            ('3', SourceTab::Radio),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            press(&mut app, KeyCode::Tab);
+            if tab == SourceTab::YouTube {
+                press(&mut app, KeyCode::Tab);
+            }
+            app.search_field_mut().set("fixture search");
+            app.selected_idx = 7;
+            app.ytm.current.grid_scroll = 3;
+            app.radio_selected = 5;
+            for kind in [KeyEventKind::Press, KeyEventKind::Repeat] {
+                handle_event(
+                    &mut app,
+                    Event::Key(KeyEvent::new_with_kind(
+                        KeyCode::Char(key),
+                        KeyModifiers::NONE,
+                        kind,
+                    )),
+                );
+            }
+            assert_eq!(app.active_tab, tab);
+            assert_eq!(app.view_mode, PlayerView::CoverLyrics);
+            assert_eq!(app.search_field().as_str(), "fixture search");
+            assert_eq!(app.selected_idx, 7);
+            assert_eq!(app.ytm.current.grid_scroll, 3);
+            assert_eq!(app.radio_selected, 5);
+            app.search_focused = true;
+            app.switch_tab(tab);
+            assert!(app.search_focused);
+            app.search_focused = false;
+        }
     }
 
     #[test]

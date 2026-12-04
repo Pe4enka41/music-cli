@@ -41,9 +41,17 @@ impl Drop for TerminalSession {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("{}", core::diagnostics::redact(&info.to_string()));
+        let backtrace = std::backtrace::Backtrace::capture();
+        if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+            eprintln!("{}", core::diagnostics::redact(&backtrace.to_string()));
+        }
+    }));
     let cli_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    let mut app = App::new(cli_paths).map_err(|e| io::Error::other(e))?;
+    let mut app =
+        App::new(cli_paths).map_err(|error| io::Error::other(core::diagnostics::redact(&error)))?;
 
     enable_raw_mode()?;
     let mut session = TerminalSession::default();
@@ -111,7 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(session);
     let config_error = app.shutdown();
     if let Some(error) = config_error {
-        eprintln!("{error}");
+        eprintln!("{}", core::diagnostics::redact(error));
     }
     res?;
     cleanup?;

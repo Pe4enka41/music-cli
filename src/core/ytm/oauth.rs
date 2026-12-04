@@ -163,7 +163,7 @@ impl<'a> OAuth<'a> {
             "/device/code",
             &[("client_id", client_id), ("scope", scope)],
         )?;
-        let url = url::Url::parse(&code.verification_url)
+        let mut url = url::Url::parse(&code.verification_url)
             .ok()
             .filter(|url| {
                 url.scheme() == "https"
@@ -175,6 +175,8 @@ impl<'a> OAuth<'a> {
                     )
             })
             .ok_or("Google вернул неизвестный адрес входа")?;
+        url.set_query(None);
+        url.set_fragment(None);
         if code.user_code.is_empty()
             || code.user_code.len() > 32
             || !code
@@ -271,7 +273,7 @@ mod tests {
     }
 
     fn device(expires_in: u64) -> serde_json::Value {
-        json!({"verification_url": "https://www.google.com/device", "user_code": "TEST-123",
+        json!({"verification_url": "https://www.google.com/device?unknown=fixture-private#fragment", "user_code": "TEST-123",
             "device_code": "fixture-poll", "interval": 1, "expires_in": expires_in})
     }
 

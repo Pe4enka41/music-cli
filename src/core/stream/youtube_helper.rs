@@ -1,5 +1,4 @@
 use super::youtube::YT_DLP_BIN_NAME;
-use crate::config::app_data_dir;
 use crate::core::ytm::session::{COOKIE_EXPIRED, Session};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -90,12 +89,17 @@ pub fn find_yt_dlp(
     let current = std::env::current_exe()
         .ok()
         .and_then(|path| Some(path.parent()?.join(YT_DLP_BIN_NAME)));
-    let managed = app_data_dir().join("bin").join(YT_DLP_BIN_NAME);
-    let candidates = current
+    let managed = super::youtube_install::managed_path();
+    let candidates = [managed]
         .into_iter()
-        .chain([managed])
+        .chain(current)
         .chain(path_candidates(YT_DLP_BIN_NAME));
     select_helper(candidates, deadline, cancelled)
+}
+
+pub(super) fn find_managed_yt_dlp(deadline: Instant) -> Result<Helper, HelperError> {
+    let path = super::youtube_install::managed_path();
+    select_helper(std::iter::once(path), deadline, &|| false)
 }
 
 fn select_helper(
@@ -107,7 +111,7 @@ fn select_helper(
     for path in candidates.filter(|path| path.is_file()) {
         check(deadline, cancelled)?;
         let mut command = hidden_cmd(&path);
-        command.args(["--ignore-config", "--version"]);
+        command.args(["--ignore-config", "--no-plugin-dirs", "--version"]);
         match run(
             &mut command,
             deadline.min(Instant::now() + PROBE_TIMEOUT),

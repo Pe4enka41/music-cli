@@ -9,7 +9,7 @@ const RADIO_SERVERS: &[&str] = &[
     "https://at1.api.radio-browser.info",
 ];
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RawStation {
     stationuuid: Option<String>,
     name: Option<String>,
@@ -224,7 +224,7 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
     if q.starts_with("http://") || q.starts_with("https://") {
         return Ok(vec![RadioStation {
             uuid: format!("direct:{q}"),
-            name: q.to_string(),
+            name: crate::core::diagnostics::redact(q),
             url_resolved: q.to_string(),
             country: "URL".to_string(),
             codec: "STREAM".to_string(),
@@ -295,7 +295,7 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
                 }
             }
             Err(e) => {
-                last_err = format!("{e}");
+                last_err = crate::core::diagnostics::redact(&e.to_string());
             }
         }
     }

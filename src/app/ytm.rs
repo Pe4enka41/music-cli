@@ -140,6 +140,13 @@ impl Default for YtmState {
 }
 
 impl YtmState {
+    pub(super) fn new(expanded: bool) -> Self {
+        Self {
+            expanded,
+            ..Self::default()
+        }
+    }
+
     pub fn selected(&self) -> Option<&YtmItem> {
         self.current
             .page
@@ -389,7 +396,9 @@ impl App {
     pub(super) fn submit_ytm_search(&mut self) {
         match BrowseTarget::from_input(self.ytm.search.as_str()) {
             Ok(target) => self.navigate_ytm(target, self.ytm.current.section.clone(), None),
-            Err(message) => self.ytm.playback_error = Some(message.into()),
+            Err(message) => {
+                self.ytm.playback_error = Some(crate::core::diagnostics::redact(message))
+            }
         }
     }
 

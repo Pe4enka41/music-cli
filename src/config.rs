@@ -1,8 +1,12 @@
-use crate::core::library::{AudioProbe, dir_contains_audio, is_supported_audio};
-use crate::core::types::{
-    CoverMode, GlyphPalette, IconSet, OutputMode, RadioStation, RepeatMode, SortDir, SortField,
-    VisualizerMode, ZenLayout,
+use crate::app::local::LocalView;
+use crate::core::library::{
+    AudioProbe, dir_contains_audio, is_supported_audio, real_directory, regular_file,
 };
+use crate::core::types::{
+    CoverMode, GlyphPalette, IconSet, OutputMode, PlayerView, RadioStation, RepeatMode, SortDir,
+    SortField, SourceTab, VisualizerMode, ZenLayout,
+};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -11,15 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, remote = "Self")]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppConfig {
     pub version: u32,
     pub library_roots: Vec<PathBuf>,
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: RepeatMode,
-    #[serde(default)]
     pub icon_set: IconSet,
     pub sort_field: SortField,
     pub sort_dir: SortDir,
@@ -27,28 +29,77 @@ pub struct AppConfig {
     pub glyph_palette: GlyphPalette,
     pub visualizer_mode: VisualizerMode,
     pub zen_layout: ZenLayout,
-    #[serde(default)]
+    pub active_tab: SourceTab,
+    pub tab_views: [PlayerView; 3],
+    pub local_view: LocalView,
+    pub ytm_player_view: bool,
     pub zen_hands: bool,
     pub transition_particles: bool,
     pub audio_device: Option<String>,
     pub output_mode: OutputMode,
     pub favorite_stations: Vec<RadioStation>,
-    #[serde(default)]
     pub ytm_save_session: bool,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
 
-impl Serialize for AppConfig {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        AppConfig::serialize(self, serializer)
-    }
+fn take_value<T: DeserializeOwned>(
+    fields: &mut BTreeMap<String, serde_json::Value>,
+    name: &str,
+) -> Option<T> {
+    serde_json::from_value(fields.remove(name)?).ok()
 }
 
-// Normalize legacy fields together while preserving the existing JSON shape.
 impl<'de> Deserialize<'de> for AppConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut config = AppConfig::deserialize(deserializer)?;
+        let mut fields = BTreeMap::deserialize(deserializer)?;
+        let mut config = Self::default();
+        let legacy_root: Option<PathBuf> = take_value(&mut fields, "music_dir");
+        config.library_roots = take_value(&mut fields, "library_roots").unwrap_or_else(|| {
+            legacy_root
+                .filter(|path| !path.as_os_str().is_empty())
+                .into_iter()
+                .collect()
+        });
+
+        // A field from a newer release may be unreadable by this one. Keep the rest.
+        macro_rules! read_fields {
+            ($($field:ident),+ $(,)?) => {
+                $(if let Some(value) = take_value(&mut fields, stringify!($field)) {
+                    config.$field = value;
+                })+
+            };
+        }
+        read_fields!(
+            version,
+            volume,
+            shuffle,
+            repeat,
+            icon_set,
+            sort_field,
+            sort_dir,
+            cover_mode,
+            glyph_palette,
+            visualizer_mode,
+            zen_layout,
+            active_tab,
+            local_view,
+            ytm_player_view,
+            zen_hands,
+            transition_particles,
+            audio_device,
+            output_mode,
+            favorite_stations,
+            ytm_save_session,
+        );
+        if let Some(serde_json::Value::Array(views)) = fields.remove("tab_views") {
+            for (saved, value) in config.tab_views.iter_mut().zip(views) {
+                if let Ok(view) = serde_json::from_value(value) {
+                    *saved = view;
+                }
+            }
+        }
+        config.extra = fields;
         if config.zen_layout == ZenLayout::Towers {
             config.zen_layout = ZenLayout::CoverLyrics;
             config.visualizer_mode = VisualizerMode::Bars;
@@ -72,6 +123,10 @@ impl Default for AppConfig {
             glyph_palette: GlyphPalette::Ascii,
             visualizer_mode: VisualizerMode::Bars,
             zen_layout: ZenLayout::CoverLyrics,
+            active_tab: SourceTab::Local,
+            tab_views: [PlayerView::Split; 3],
+            local_view: LocalView::Tracks,
+            ytm_player_view: false,
             zen_hands: false,
             transition_particles: true,
             audio_device: None,
@@ -84,41 +139,44 @@ impl Default for AppConfig {
 }
 
 pub fn app_data_dir() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(resolve_app_data_dir).clone()
+}
+
+fn resolve_app_data_dir() -> PathBuf {
     #[cfg(windows)]
-    if let Ok(local) = std::env::var("LOCALAPPDATA")
-        && !local.is_empty()
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        && local.is_absolute()
     {
-        let dir = PathBuf::from(local).join("term-player");
-        if fs::create_dir_all(&dir).is_ok() {
-            return dir;
-        }
+        return local.join("term-player");
     }
 
     #[cfg(not(windows))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.is_empty()
-        {
-            let dir = PathBuf::from(xdg).join("term-player");
-            if fs::create_dir_all(&dir).is_ok() {
-                return dir;
-            }
-        }
-        if let Ok(home) = std::env::var("HOME")
-            && !home.is_empty()
-        {
-            let dir = PathBuf::from(home).join(".config").join("term-player");
-            if fs::create_dir_all(&dir).is_ok() {
-                return dir;
-            }
-        }
+    if let Some(path) = unix_config_dir(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::home_dir,
+    ) {
+        return path;
     }
 
-    let fallback = std::env::current_dir()
+    std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".term-player");
-    let _ = fs::create_dir_all(&fallback);
-    fallback
+        .join(".term-player")
+}
+
+#[cfg(any(not(windows), test))]
+fn unix_config_dir(
+    xdg: Option<PathBuf>,
+    home: Option<PathBuf>,
+    fallback_home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = xdg.filter(|path| path.is_absolute()) {
+        return Some(xdg.join("term-player"));
+    }
+    home.filter(|path| path.is_absolute())
+        .or_else(|| fallback_home().filter(|path| path.is_absolute()))
+        .map(|path| path.join(".config").join("term-player"))
 }
 
 fn config_path() -> &'static Path {
@@ -130,24 +188,31 @@ pub fn library_cache_path() -> PathBuf {
     app_data_dir().join("library_cache.json")
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_path();
-    match fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        Err(_) => AppConfig::default(),
+pub fn load_config() -> (AppConfig, Option<String>) {
+    match read_config(config_path()) {
+        Ok(config) => (config, None),
+        Err(error) => (
+            AppConfig::default(),
+            Some(format!("Не удалось прочитать настройки: {error}")),
+        ),
     }
 }
 
-pub fn save_config(cfg: &AppConfig) -> io::Result<()> {
-    atomic_write(config_path(), &serde_json::to_vec_pretty(cfg)?)
+fn read_config(path: &Path) -> io::Result<AppConfig> {
+    match fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|error| {
+            io::Error::other(format!("некорректный JSON, строка {}", error.line()))
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(AppConfig::default()),
+        Err(err) => Err(err),
+    }
 }
 
 pub fn save_config_changes(previous: &AppConfig, current: &AppConfig) -> io::Result<()> {
-    save_config_changes_at(config_path(), previous, current, save_config)
+    write_config_changes(config_path(), previous, current)
 }
 
-#[cfg(test)]
-pub(crate) fn save_config_changes_for_test(
+pub(crate) fn write_config_changes(
     path: &Path,
     previous: &AppConfig,
     current: &AppConfig,
@@ -168,11 +233,7 @@ fn save_config_changes_at(
     }
 
     let _lock = lock_atomic_write(path)?;
-    let mut saved = match fs::read(path) {
-        Ok(raw) => serde_json::from_slice(&raw)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => AppConfig::default(),
-        Err(err) => return Err(err),
-    };
+    let mut saved = read_config(path)?;
     if merge_config_changes(&mut saved, previous, current) {
         write(&saved)?;
     }
@@ -181,6 +242,7 @@ fn save_config_changes_at(
 
 pub fn lock_atomic_write(path: &Path) -> io::Result<fs::File> {
     // Keep the lock separate from the file replaced by the atomic rename.
+    fs::create_dir_all(parent_dir(path))?;
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -215,10 +277,22 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         glyph_palette,
         visualizer_mode,
         zen_layout,
+        active_tab,
+        local_view,
+        ytm_player_view,
         zen_hands,
         transition_particles,
         favorite_stations,
+        ytm_save_session,
     );
+    for (index, view) in saved.tab_views.iter_mut().enumerate() {
+        if previous.tab_views[index] != current.tab_views[index]
+            && *view != current.tab_views[index]
+        {
+            *view = current.tab_views[index];
+            dirty = true;
+        }
+    }
     let current_output = (&current.audio_device, current.output_mode);
     let previous_output = (&previous.audio_device, previous.output_mode);
     if previous_output != current_output
@@ -284,6 +358,20 @@ fn resolve_startup_library_at(
             Err(message) => StartupLibrary::NeedsPicker(Some(message)),
         };
     }
+    if !cfg.library_roots.is_empty() {
+        let paths: Vec<_> = cfg
+            .library_roots
+            .iter()
+            .map(|path| path.to_str().map_or_else(|| path.clone(), expand_user_path))
+            .collect();
+        return match normalize_roots(&paths) {
+            Ok(roots) => StartupLibrary::Ready {
+                roots,
+                origin: LibraryOrigin::Saved,
+            },
+            Err(message) => StartupLibrary::NeedsPicker(Some(message)),
+        };
+    }
     if let Some(cwd) = cwd
         && dir_contains_audio(cwd) == AudioProbe::Found
         && let Ok(roots) = normalize_roots(&[cwd])
@@ -293,16 +381,7 @@ fn resolve_startup_library_at(
             origin: LibraryOrigin::Cwd,
         };
     }
-    if cfg.library_roots.is_empty() {
-        return StartupLibrary::NeedsPicker(None);
-    }
-    match normalize_roots(&cfg.library_roots) {
-        Ok(roots) => StartupLibrary::Ready {
-            roots,
-            origin: LibraryOrigin::Saved,
-        },
-        Err(message) => StartupLibrary::NeedsPicker(Some(message)),
-    }
+    StartupLibrary::NeedsPicker(None)
 }
 
 pub fn normalize_roots(paths: &[impl AsRef<Path>]) -> Result<Vec<PathBuf>, String> {
@@ -324,7 +403,7 @@ fn identify_path(path: &Path) -> io::Result<(PathBuf, PathBuf)> {
     let absolute = std::path::absolute(path)?;
     let identity = absolute.canonicalize()?;
     // Keep ordinary Windows paths compatible with profiles and cache keys from v0.2.1.
-    let path = if cfg!(windows) {
+    let path = if cfg!(windows) && (real_directory(&absolute) || regular_file(&absolute)) {
         absolute
     } else {
         identity.clone()
@@ -383,17 +462,31 @@ pub fn expand_user_path(raw: &str) -> PathBuf {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_with_mode(path, bytes, 0o600)
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+pub fn atomic_write_with_mode(path: &Path, bytes: &[u8], _mode: u32) -> io::Result<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = parent_dir(path);
     fs::create_dir_all(parent)?;
     let (tmp, mut file) = loop {
         let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let tmp = parent.join(format!(".term-player-{}-{serial}.tmp", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(_mode);
+        }
+        match options.open(&tmp) {
             Ok(file) => break (tmp, file),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
@@ -510,21 +603,26 @@ mod tests {
     }
 
     #[test]
-    fn cwd_with_nested_audio_is_discovered_before_saved_roots() {
+    fn cwd_with_nested_audio_is_discovered_only_without_saved_roots() {
         let dir = TestDir::new();
         let cwd = dir.0.join("Музыка");
         let deep = cwd.join("a").join("b").join("c");
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("track.ogg"), b"").unwrap();
-        let cfg = AppConfig {
-            library_roots: vec![dir.0.clone()],
-            ..AppConfig::default()
-        };
+        let mut cfg = AppConfig::default();
         assert_eq!(
             resolve_startup_library_at(&[], &cfg, Some(&cwd)),
             StartupLibrary::Ready {
                 roots: vec![expected_path(&cwd)],
                 origin: LibraryOrigin::Cwd,
+            }
+        );
+        cfg.library_roots = vec![dir.0.clone()];
+        assert_eq!(
+            resolve_startup_library_at(&[], &cfg, Some(&cwd)),
+            StartupLibrary::Ready {
+                roots: vec![expected_path(&dir.0)],
+                origin: LibraryOrigin::Saved,
             }
         );
     }
@@ -583,6 +681,72 @@ mod tests {
         assert_eq!(cfg.icon_set, IconSet::Unicode);
         assert!(cfg.shuffle);
         assert!(!cfg.transition_particles);
+    }
+
+    #[test]
+    fn legacy_music_dir_and_other_fields_survive_unknown_or_partial_preferences() {
+        let config: AppConfig = serde_json::from_str(
+            r#"{
+                "music_dir": "My Music", "cover_mode": "FutureMode", "glyph_palette": "Pixel",
+                "volume": null, "active_tab": "YouTube", "ytm_save_session": true,
+                "tab_views": ["CoverOnly", "FutureView"], "future_setting": {"enabled": true}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(config.library_roots, [PathBuf::from("My Music")]);
+        assert_eq!(config.cover_mode, CoverMode::Disc);
+        assert_eq!(config.glyph_palette, GlyphPalette::Pixel);
+        assert_eq!(config.volume, 0.85);
+        assert_eq!(config.active_tab, SourceTab::YouTube);
+        assert!(config.ytm_save_session);
+        assert_eq!(
+            config.tab_views,
+            [PlayerView::CoverOnly, PlayerView::Split, PlayerView::Split]
+        );
+        let serialized = serde_json::to_value(&config).unwrap();
+        assert_eq!(serialized["future_setting"]["enabled"], true);
+        assert!(serialized.get("music_dir").is_none());
+        assert_eq!(
+            serde_json::from_value::<AppConfig>(serialized).unwrap(),
+            config
+        );
+        let empty: AppConfig =
+            serde_json::from_str(r#"{"library_roots":[],"music_dir":"old"}"#).unwrap();
+        assert!(empty.library_roots.is_empty());
+    }
+
+    #[test]
+    fn unix_config_directory_ignores_relative_xdg_and_keeps_absolute_xdg_even_if_unwritable() {
+        let dir = TestDir::new();
+        let xdg = dir.0.join("not-a-directory");
+        fs::write(&xdg, b"blocked").unwrap();
+        let home = dir.0.join("home");
+        let expected = home.join(".config").join("term-player");
+        assert_eq!(
+            unix_config_dir(Some(xdg.clone()), Some(home.clone()), || None),
+            Some(xdg.join("term-player"))
+        );
+        assert_eq!(
+            unix_config_dir(Some("relative-xdg".into()), Some(home.clone()), || None),
+            Some(expected.clone())
+        );
+        assert_eq!(unix_config_dir(None, None, || Some(home)), Some(expected));
+    }
+
+    #[test]
+    fn first_save_creates_the_config_directory_and_keeps_invalid_json_intact() {
+        let dir = TestDir::new();
+        let path = dir.0.join("fresh").join("config.json");
+        let baseline = AppConfig::default();
+        let mut current = baseline.clone();
+        current.ytm_save_session = true;
+        write_config_changes(&path, &baseline, &current).unwrap();
+        assert!(read_config(&path).unwrap().ytm_save_session);
+        let invalid = br#"{"access_token":"fixture-private-value""#;
+        fs::write(&path, invalid).unwrap();
+        let error = write_config_changes(&path, &baseline, &current).unwrap_err();
+        assert!(!error.to_string().contains("fixture-private-value"));
+        assert_eq!(fs::read(path).unwrap(), invalid);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::config::{
 use crate::core::art::{ArtLoaded, ArtRequest, CoverRenderer, CoverTexture, spawn_art_worker};
 use crate::core::audio::AudioEngine;
 use crate::core::audio::shared::list_output_devices;
+use crate::core::diagnostics::redact;
 use crate::core::fft::AudioAnalyzer;
 use crate::core::library::{LibraryEvent, index::deduplicate_roots};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
@@ -74,7 +75,6 @@ pub struct App {
     pub loaded_lyrics_track: Option<TrackId>,
     pub lyrics_scroll: usize,
     pub view_mode: PlayerView,
-    tab_views: [PlayerView; 3],
     pub zen_hands: bool,
 
     pub library_rx: Receiver<LibraryEvent>,
@@ -134,7 +134,7 @@ pub struct App {
 
 impl App {
     pub fn new(cli_paths: Vec<PathBuf>) -> Result<Self, String> {
-        let config = load_config();
+        let (config, config_error) = load_config();
         let startup = resolve_startup_library(&cli_paths, &config);
         let (roots, persist_roots, show_folder_picker, startup_status) = match startup {
             StartupLibrary::Ready { roots, origin } => {
@@ -154,12 +154,18 @@ impl App {
             .try_send(StreamRequest::YtProbeHelper)
             .is_ok();
         app.folder_presets = suggested_music_folders();
-        app.show_folder_picker = show_folder_picker;
-        app.status_msg = startup_status.map(|message| (message, Instant::now()));
+        app.show_folder_picker =
+            show_folder_picker && (app.active_tab == SourceTab::Local || !cli_paths.is_empty());
+        app.config_save_error = config_error;
+        if let Some(message) = startup_status {
+            app.set_status(message);
+        }
         app.roots = deduplicate_roots(roots);
+        app.local.download_dir = Some(crate::config::app_data_dir().join("downloads"));
         app.local.cache_path = Some(library_cache_path());
         app.start_library_scan();
         app.restore_ytm_account();
+        app.initialize_active_tab();
         if persist_roots {
             app.persist_library_roots();
         }
@@ -178,6 +184,10 @@ impl App {
         Self {
             saved_config: config.clone(),
             zen_hands: config.zen_hands,
+            active_tab: config.active_tab,
+            view_mode: Self::configured_view(&config),
+            local: LocalState::new(config.local_view),
+            ytm: YtmState::new(config.ytm_player_view),
             config,
             config_save_error: None,
             audio,
@@ -193,8 +203,6 @@ impl App {
             lyrics_res_rx,
             loaded_lyrics_track: None,
             lyrics_scroll: 0,
-            view_mode: PlayerView::Split,
-            tab_views: [PlayerView::Split; 3],
             library_rx: crossbeam_channel::never(),
             scan_cancel: Arc::new(AtomicBool::new(false)),
             scanning: false,
@@ -204,19 +212,16 @@ impl App {
             all_tracks: Vec::new(),
             visible_ids: Vec::new(),
             local_rows: Vec::new(),
-            local: LocalState::default(),
             selected_idx: 0,
             list_scroll: 0,
             queue: QueueState::default(),
             transport: Transport::default(),
-            ytm: YtmState::default(),
             catalog_tx,
             catalog_rx,
             resolve_tx,
             prefetch_tx,
             resolve_rx,
             pending_stream_meta: None,
-            active_tab: SourceTab::Local,
             radio_search: TextField::default(),
             search_focused: false,
             show_help: false,
@@ -261,13 +266,16 @@ impl App {
     }
 
     fn persist_config(&mut self) {
+        if self.saved_config == self.config {
+            return;
+        }
         let save = || crate::config::save_config_changes(&self.saved_config, &self.config);
         #[cfg(not(test))]
         let result = save();
         #[cfg(test)]
         let result = match &self.test_config {
             ConfigTestTarget::File(path) => {
-                crate::config::save_config_changes_for_test(path, &self.saved_config, &self.config)
+                crate::config::write_config_changes(path, &self.saved_config, &self.config)
             }
             ConfigTestTarget::InMemory => Ok(()),
             ConfigTestTarget::Normal => save(),
@@ -295,7 +303,7 @@ impl App {
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status_msg = Some((msg.into(), Instant::now()));
+        self.status_msg = Some((redact(&msg.into()), Instant::now()));
     }
 
     pub fn current_track(&self) -> Option<&TrackMeta> {
@@ -339,13 +347,7 @@ impl App {
                         self.ytm.download = None;
                     }
                     if let Ok(file) = &result {
-                        refresh_library |= !file.already_present
-                            && self.roots.iter().any(|root| {
-                                file.path.starts_with(root)
-                                    || root
-                                        .canonicalize()
-                                        .is_ok_and(|root| file.path.starts_with(root))
-                            });
+                        refresh_library |= self.index_download(&file.path);
                     }
                     if generation == self.ytm.session_generation {
                         match result {
@@ -379,13 +381,16 @@ impl App {
                             combined.push(s);
                         }
                     }
+                    for station in &mut combined {
+                        station.name = redact(&station.name);
+                    }
                     self.radio_stations = combined;
                     self.radio_selected = 0;
                     self.radio_scroll = 0;
                 }
                 StreamResult::YtHelperFailed(message) => {
                     self.ytm.helper_installing = false;
-                    self.ytm.helper_error = Some(message.clone());
+                    self.ytm.helper_error = Some(redact(&message));
                     self.set_status(message);
                 }
                 StreamResult::RadioSearchFailed(message) => {
@@ -395,7 +400,7 @@ impl App {
             }
         }
         if refresh_library {
-            self.start_library_scan();
+            self.reindex_library();
         }
 
         if let Some((_, ts)) = &self.status_msg
@@ -633,22 +638,41 @@ impl App {
     pub fn cycle_player_view(&mut self) {
         if self.showing_ytm() {
             self.ytm.expanded = true;
-            self.show_split();
+            self.config.ytm_player_view = true;
+            self.view_mode = Self::configured_view(&self.config);
             self.hitboxes.invalidate();
+            self.persist_config();
             return;
         }
-        self.view_mode = self.view_mode.next();
-        self.hitboxes.invalidate();
-        if let Some(layout) = self.view_mode.zen_layout() {
-            self.config.zen_layout = layout;
-            self.persist_config();
-        }
+        self.set_player_view(self.view_mode.next());
     }
 
     pub fn show_split(&mut self) {
-        if self.view_mode != PlayerView::Split {
+        if self.view_mode != PlayerView::Split && !self.showing_ytm() {
+            self.set_player_view(PlayerView::Split);
+        }
+    }
+
+    fn set_player_view(&mut self, view: PlayerView) {
+        self.view_mode = view;
+        self.config.tab_views[self.active_tab as usize] = view;
+        if let Some(layout) = view.zen_layout() {
+            self.config.zen_layout = layout;
+        }
+        self.hitboxes.invalidate();
+        self.persist_config();
+    }
+
+    pub fn close_ytm_player_view(&mut self) -> bool {
+        if self.active_tab == SourceTab::YouTube && self.ytm.expanded {
+            self.ytm.expanded = false;
+            self.config.ytm_player_view = false;
             self.view_mode = PlayerView::Split;
             self.hitboxes.invalidate();
+            self.persist_config();
+            true
+        } else {
+            false
         }
     }
 
@@ -745,24 +769,37 @@ impl App {
     }
 
     pub fn switch_tab(&mut self, tab: SourceTab) {
-        let previous_tab = self.active_tab;
+        if self.active_tab == tab {
+            return;
+        }
         self.hitboxes.invalidate();
-        self.tab_views[previous_tab as usize] = self.view_mode;
-        self.view_mode = self.tab_views[tab as usize];
         self.active_tab = tab;
+        self.config.active_tab = tab;
+        self.view_mode = Self::configured_view(&self.config);
         self.search_focused = false;
-        if tab == SourceTab::YouTube {
-            if previous_tab == tab {
-                self.ytm.expanded = false;
-                self.show_split();
-            }
+        self.persist_config();
+        self.initialize_active_tab();
+    }
+
+    fn configured_view(config: &AppConfig) -> PlayerView {
+        if config.active_tab == SourceTab::YouTube && !config.ytm_player_view {
+            PlayerView::Split
+        } else {
+            config.tab_views[config.active_tab as usize]
+        }
+    }
+
+    fn initialize_active_tab(&mut self) {
+        if self.active_tab == SourceTab::YouTube {
             self.start_ytm_browser();
         }
-        if tab == SourceTab::Radio && !self.radio_loaded_once && !self.radio_busy {
-            self.radio_busy = true;
-            let _ = self.stream_req_tx.try_send(StreamRequest::RadioSearch {
-                query: String::new(),
-            });
+        if self.active_tab == SourceTab::Radio && !self.radio_loaded_once && !self.radio_busy {
+            self.radio_busy = self
+                .stream_req_tx
+                .try_send(StreamRequest::RadioSearch {
+                    query: String::new(),
+                })
+                .is_ok();
         }
     }
 
@@ -845,9 +882,11 @@ impl App {
         };
         let dest_dir = self
             .roots
-            .first()
+            .iter()
+            .find(|root| !root.is_file())
+            .or(self.local.download_dir.as_ref())
             .cloned()
-            .unwrap_or_else(|| PathBuf::from("."));
+            .unwrap_or_else(|| crate::config::app_data_dir().join("downloads"));
         let job = self.alloc_req();
         let cancel = CancelOnDrop::default();
         if self
@@ -1172,6 +1211,43 @@ mod tests {
         assert!(restored.zen_hands);
         app.toggle_zen_hands();
         assert!(!file.read().zen_hands);
+    }
+
+    #[test]
+    fn app_restores_folder_source_layout_and_cover_preferences_from_disk() {
+        let config: AppConfig = serde_json::from_str(r#"{"glyph_palette":"HalfBlock"}"#).unwrap();
+        let file = TestConfigFile::create(&config);
+        let library = crate::core::library::tests::TestLibrary::new();
+        let (mut app, _, _) = App::for_test(config);
+        app.test_config = ConfigTestTarget::File(file.0.clone());
+        app.set_library_folder(library.0.clone());
+        app.switch_local_view(local::LocalView::Artists);
+        app.cycle_player_view();
+        app.switch_tab(SourceTab::YouTube);
+        app.cycle_player_view();
+        app.cycle_player_view();
+        app.cycle_player_view();
+        app.cycle_cover_mode();
+        app.cycle_glyph_palette();
+        app.ytm_account_action(ytm_account::AccountAction::Save);
+
+        let saved = file.read();
+        assert_eq!(saved.library_roots, normalize_roots(&[&library.0]).unwrap());
+        assert!(saved.ytm_save_session);
+        let (mut restored, _, _) = App::for_test(saved);
+        assert_eq!(restored.active_tab, SourceTab::YouTube);
+        assert!(!restored.showing_ytm());
+        assert_eq!(restored.view_mode, PlayerView::SideLyrics);
+        assert_eq!(
+            restored.config.cover_mode,
+            crate::core::types::CoverMode::Spin3D
+        );
+        assert_eq!(restored.config.glyph_palette, GlyphPalette::Pixel);
+        restored.switch_tab(SourceTab::Local);
+        assert_eq!(restored.view_mode, PlayerView::CoverLyrics);
+        assert_eq!(restored.local.view, local::LocalView::Artists);
+        app.ytm_account_action(ytm_account::AccountAction::Save);
+        assert!(!file.read().ytm_save_session);
     }
 
     #[test]

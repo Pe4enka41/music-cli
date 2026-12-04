@@ -59,14 +59,7 @@ impl SecretStore {
         #[cfg(windows)]
         return crate::config::atomic_write(&self.0, &dpapi(&bytes, true)?);
         #[cfg(not(windows))]
-        {
-            let parent = self.0.parent().expect("secret directory");
-            fs::create_dir_all(parent)?;
-            let temp = PrivateDir::in_directory(parent)?;
-            let path = temp.path();
-            write_private(&path, &bytes)?;
-            fs::rename(path, &self.0)
-        }
+        crate::config::atomic_write(&self.0, &bytes)
     }
 
     pub fn clear(&self) -> io::Result<()> {
@@ -226,5 +219,41 @@ mod tests {
         assert_eq!(tokens.access_token, "test-token");
         store.clear().unwrap();
         assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn cookie_session_is_replaced_and_read_back_by_a_fresh_store() {
+        let dir = PrivateDir::temporary().unwrap();
+        let store = SecretStore::new(&dir.0);
+        store
+            .save(&StoredSession::Cookies(CookieJar::fixture()), true)
+            .unwrap();
+        let mut legacy = serde_json::to_value(CookieJar::fixture()).unwrap();
+        legacy.as_object_mut().unwrap().remove("auth_user");
+        legacy["cookies"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("http_only");
+        let jar: CookieJar = serde_json::from_value(legacy).unwrap();
+        assert!(jar.uses_default_account());
+        store.save(&StoredSession::Cookies(jar), true).unwrap();
+        let restored = SecretStore::new(&dir.0).load().unwrap().unwrap();
+        let StoredSession::Cookies(restored) = restored else {
+            panic!("expected cookies");
+        };
+        assert!(restored.uses_default_account());
+        assert!(restored.current());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&store.0).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            fs::set_permissions(&store.0, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(store.load().is_err());
+            store.clear().unwrap();
+            assert!(store.load().unwrap().is_none());
+        }
     }
 }

@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::app::ytm_account::{CollectionAction, Dialog, FormKind};
 use crate::core::ytm::model::YtmItem;
 use crate::ui::hitboxes::{HitAction, HitLayer};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -25,6 +25,13 @@ const ACTIONS: [(CollectionAction, &str); 7] = [
 pub fn handle_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => app.cancel_ytm_dialog(),
+        KeyCode::Char('y' | 'Y' | 'д' | 'Д')
+            if key.kind == KeyEventKind::Press
+                && matches!(app.ytm.account.dialog, Some(Dialog::ConfirmBrowser { .. }))
+                && app.hitboxes.target(&HitAction::YtmDialogSubmit).is_some() =>
+        {
+            app.confirm_browser_import();
+        }
         KeyCode::Enter => {
             if let Some(Dialog::Collections) = app.ytm.account.dialog {
                 let action = ACTIONS[app.ytm.account.collection_focus].0;
@@ -159,7 +166,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
     let mut rows = Vec::new();
-    let mut submit = false;
+    let mut submit = None;
     let title = match dialog {
         Dialog::Edit(form) => {
             let choices = form.choices();
@@ -196,13 +203,30 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     HitAction::YtmDialogField(i + shift),
                 ));
             }
-            submit = true;
+            submit = Some("Enter · Подтвердить");
             match form.kind {
                 FormKind::OAuth => "Вход по коду · OAuth-клиент для ТВ",
                 FormKind::Browser => "Импорт cookies из браузера",
                 FormKind::File => "Импорт cookies.txt",
                 FormKind::Create => "Новый приватный плейлист",
             }
+        }
+        Dialog::ConfirmBrowser {
+            browser, profile, ..
+        } => {
+            let profile = if profile.is_empty() {
+                "автовыбор yt-dlp"
+            } else {
+                profile
+            };
+            rows.push(Row::new(format!("Браузер · {}", browser.label())));
+            rows.push(Row::new(format!("Профиль · {profile}")));
+            rows.push(Row::new("yt-dlp прочитает базу cookies этого профиля."));
+            rows.push(Row::new(
+                "Плеер возьмёт cookies Google и YouTube для входа.",
+            ));
+            submit = Some("Y / Д · Разрешить чтение cookies");
+            "Разрешение на импорт cookies"
         }
         Dialog::Waiting { code } => {
             if let Some(code) = code {
@@ -241,7 +265,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     HitAction::YtmDialogField(index),
                 ));
             }
-            submit = true;
+            submit = Some("Enter · Подтвердить");
             "Куда добавить трек"
         }
     };
@@ -253,12 +277,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     {
         rows.push(Row::new(status));
     }
-    if submit {
-        rows.push(Row::action(
-            "Enter · Подтвердить",
-            false,
-            HitAction::YtmDialogSubmit,
-        ));
+    if let Some(label) = submit {
+        rows.push(Row::action(label, false, HitAction::YtmDialogSubmit));
     }
     rows.push(Row::action(
         "Esc · Закрыть / отменить",
@@ -302,6 +322,45 @@ mod tests {
     use crate::config::AppConfig;
     use crossterm::event::{Event, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn browser_import_names_the_browser_and_profile_and_requires_separate_consent() {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.ytm_account_action(AccountAction::BrowserCookies);
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for code in [KeyCode::Right, KeyCode::Tab] {
+            crate::ui::input::handle_event(&mut app, key(code));
+        }
+        crate::ui::input::handle_event(&mut app, Event::Paste("Work".into()));
+        for _ in 0..2 {
+            crate::ui::input::handle_event(&mut app, key(KeyCode::Enter));
+            assert!(!app.ytm.account.pending());
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for text in [
+            "Chrome",
+            "Work",
+            "прочитает базу cookies",
+            "для входа",
+            "Разрешить чтение",
+        ] {
+            assert!(rendered.contains(text), "{text}");
+        }
+        assert!(app.hitboxes.target(&HitAction::YtmDialogSubmit).is_some());
+        crate::ui::input::handle_event(&mut app, key(KeyCode::Esc));
+        assert!(app.ytm.account.dialog.is_none());
+        assert!(!app.ytm.account.pending());
+    }
 
     #[test]
     fn oauth_secret_is_editable_by_paste_and_masked_in_the_modal() {

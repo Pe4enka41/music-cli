@@ -35,6 +35,7 @@ impl Browser {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CookieJar {
     cookies: Vec<Cookie>,
+    #[serde(default)]
     auth_user: u16,
 }
 
@@ -46,6 +47,7 @@ struct Cookie {
     expires: u64,
     name: String,
     value: String,
+    #[serde(default)]
     http_only: bool,
 }
 

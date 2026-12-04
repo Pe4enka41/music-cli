@@ -282,7 +282,7 @@ impl App {
     }
 
     fn playback_error(&mut self, message: &str) {
-        self.ytm.playback_error = Some(message.into());
+        self.ytm.playback_error = Some(crate::core::diagnostics::redact(message));
         self.set_status(message);
     }
 

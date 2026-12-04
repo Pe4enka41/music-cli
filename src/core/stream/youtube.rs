@@ -1,9 +1,8 @@
-use crate::config::{app_data_dir, atomic_write};
 use crate::core::queue::ResolveKey;
 use crate::core::stream::http_source::signed_expiry;
 use crate::core::stream::radio::search_radio_stations;
 use crate::core::stream::youtube_helper::{
-    Helper, HelperError, bundled_ejs, find_yt_dlp, run_yt_dlp_with_auth,
+    Helper, HelperError, bundled_ejs, find_managed_yt_dlp, find_yt_dlp, run_yt_dlp_with_auth,
 };
 use crate::core::types::{RadioStation, TrackSource, YtTrackItem};
 use crate::core::ytm::model::YtmCapabilities;
@@ -11,7 +10,6 @@ use crate::core::ytm::{innertube, model::valid_video_id, session::Session};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,18 +19,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const YT_DLP_BIN_NAME: &str = "yt-dlp.exe";
 #[cfg(not(windows))]
 pub const YT_DLP_BIN_NAME: &str = "yt-dlp";
-
-#[cfg(windows)]
-const YT_DLP_RELEASE_URL: &str =
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const YT_DLP_RELEASE_URL: &str =
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64";
-#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-const YT_DLP_RELEASE_URL: &str =
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
-#[cfg(all(not(windows), not(target_os = "linux")))]
-const YT_DLP_RELEASE_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
 
 #[derive(Clone)]
 pub enum StreamRequest {
@@ -71,9 +57,14 @@ pub struct DownloadedFile {
     pub already_present: bool,
 }
 
-fn helper_capabilities() -> YtmCapabilities {
+fn helper_capabilities(managed_only: bool) -> YtmCapabilities {
     let deadline = Instant::now() + Duration::from_secs(8);
-    let Ok(helper) = find_yt_dlp(deadline, &|| false) else {
+    let helper = if managed_only {
+        find_managed_yt_dlp(deadline)
+    } else {
+        find_yt_dlp(deadline, &|| false)
+    };
+    let Ok(helper) = helper else {
         return YtmCapabilities::default();
     };
     let helper = helper.with_runtime(deadline, &|| false);
@@ -131,7 +122,7 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                         }
                     }
                     StreamRequest::YtProbeHelper => {
-                        StreamResult::YtHelperProbed(helper_capabilities())
+                        StreamResult::YtHelperProbed(helper_capabilities(false))
                     }
                     StreamRequest::YtInstallHelper => install_yt_dlp_helper(),
                     StreamRequest::RadioSearch { query } => match search_radio_stations(&query) {
@@ -536,52 +527,14 @@ fn download_with_helper(
 }
 
 fn install_yt_dlp_helper() -> StreamResult {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(90)))
-        .user_agent("term-player/0.1")
-        .build()
-        .new_agent();
-
-    let mut resp = match agent.get(YT_DLP_RELEASE_URL).call() {
-        Ok(r) => r,
-        Err(e) => {
-            return StreamResult::YtHelperFailed(format!(
-                "Не удалось скачать {YT_DLP_BIN_NAME}: {e}"
-            ));
-        }
-    };
-
-    let mut bytes = Vec::with_capacity(16 * 1024 * 1024);
-    if let Err(e) = resp.body_mut().as_reader().read_to_end(&mut bytes) {
-        return StreamResult::YtHelperFailed(format!("Ошибка загрузки {YT_DLP_BIN_NAME}: {e}"));
+    if let Err(error) = super::youtube_install::install() {
+        return StreamResult::YtHelperFailed(error.message().into());
     }
-
-    let target = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(YT_DLP_BIN_NAME)))
-        .filter(|p| atomic_write(p, &bytes).is_ok())
-        .or_else(|| {
-            let managed = app_data_dir().join("bin").join(YT_DLP_BIN_NAME);
-            atomic_write(&managed, &bytes).ok().map(|_| managed)
-        });
-
-    match target {
-        Some(_path) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&_path, std::fs::Permissions::from_mode(0o755));
-            }
-            let capabilities = helper_capabilities();
-            if capabilities.helper {
-                StreamResult::YtHelperInstalled(capabilities)
-            } else {
-                StreamResult::YtHelperFailed(HelperError::Incompatible.message().into())
-            }
-        }
-        None => {
-            StreamResult::YtHelperFailed(format!("Не удалось сохранить {YT_DLP_BIN_NAME} на диск"))
-        }
+    let capabilities = helper_capabilities(true);
+    if capabilities.helper {
+        StreamResult::YtHelperInstalled(capabilities)
+    } else {
+        StreamResult::YtHelperFailed(HelperError::Incompatible.message().into())
     }
 }
 
@@ -589,6 +542,18 @@ fn install_yt_dlp_helper() -> StreamResult {
 mod tests {
     use super::*;
     use crate::core::ytm::model::{YtmItem, track};
+
+    #[test]
+    fn prepares_a_missing_download_folder_without_replacing_an_existing_file() {
+        let fixture = crate::core::library::tests::TestLibrary::new();
+        let target = fixture.0.join("new").join("downloads");
+        let prepared = prepare_destination(&target).unwrap();
+        assert_eq!(prepared, target.canonicalize().unwrap());
+        assert_eq!(prepared.read_dir().unwrap().count(), 0);
+        let file = fixture.file("existing.txt", b"keep");
+        assert!(prepare_destination(&file).is_err());
+        assert_eq!(std::fs::read(file).unwrap(), b"keep");
+    }
 
     fn source(url: &str) -> ResolvedSource {
         let YtmItem::Track { item, .. } = track(
