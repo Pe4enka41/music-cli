@@ -1,3 +1,4 @@
+mod background;
 pub mod local;
 mod transport;
 pub mod ytm;
@@ -134,6 +135,10 @@ pub struct App {
 
     pub status_msg: Option<(String, Instant)>,
     pub audio_output_error: Option<String>,
+    pub background_diagnostics: Vec<String>,
+    media_seek_serial: u64,
+    #[cfg(windows)]
+    pub tray_toggle_requested: bool,
     pub hitboxes: HitboxRegistry,
     pub should_quit: bool,
 
@@ -285,6 +290,10 @@ impl App {
             stream_now_playing: None,
             status_msg: None,
             audio_output_error: None,
+            background_diagnostics: Vec::new(),
+            media_seek_serial: 0,
+            #[cfg(windows)]
+            tray_toggle_requested: false,
             hitboxes: HitboxRegistry::default(),
             should_quit: false,
             next_req_id: 1,
@@ -368,6 +377,7 @@ impl App {
         }
         self.handle_ytm_account();
         self.snapshot = self.audio.snapshot();
+        self.refresh_pause_request();
         while let Ok(response) = self.catalog_rx.try_recv() {
             self.handle_catalog(response);
         }
@@ -495,9 +505,10 @@ impl App {
                 AudioEvent::Error { message, .. } => {
                     self.set_status(message);
                 }
-                AudioEvent::SeekCompleted { request_id, .. } => {
-                    self.handle_seek_completed(request_id)
-                }
+                AudioEvent::SeekCompleted {
+                    request_id,
+                    actual_ms,
+                } => self.handle_seek_completed(request_id, actual_ms),
                 AudioEvent::TransportChanged(_) => {}
                 AudioEvent::DeviceConfirmed {
                     request_id,
@@ -636,16 +647,7 @@ impl App {
     }
 
     pub fn toggle_pause(&mut self) {
-        match self.snapshot.state {
-            TransportState::Playing => {
-                let _ = self.audio.cmd_tx.send(AudioCommand::SetPaused(true));
-            }
-            TransportState::Paused => {
-                let _ = self.audio.cmd_tx.send(AudioCommand::SetPaused(false));
-            }
-            TransportState::Stopped => self.play_or_restart_queue(),
-            TransportState::Buffering => {}
-        }
+        self.control_pause(None);
     }
 
     pub fn seek_relative_ms(&mut self, delta_ms: i64) {
@@ -661,7 +663,11 @@ impl App {
     }
 
     pub fn adjust_volume(&mut self, delta: f32) {
-        let next = (self.config.volume + delta).clamp(0.0, 1.0);
+        self.set_volume(self.config.volume + delta);
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        let next = volume.clamp(0.0, 1.0);
         self.config.volume = (next * 100.0).round() / 100.0;
         let _ = self
             .audio
@@ -1079,6 +1085,7 @@ impl App {
     }
 
     pub fn close_settings(&mut self) {
+        self.settings.hotkey_edit = None;
         self.show_settings = false;
         self.hitboxes.invalidate();
     }

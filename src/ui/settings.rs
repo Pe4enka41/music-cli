@@ -1,7 +1,10 @@
 use crate::app::App;
 use crate::app::ytm_account::AccountAction;
+use crate::core::media_controls::hotkey::HotkeyAction;
 use crate::core::types::IconSet;
 use crate::ui::hitboxes::{HitAction, HitLayer};
+use crate::ui::text_input::TextField;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -22,6 +25,12 @@ pub enum SettingsAction {
     CoverMode,
     GlyphMode,
     Icons,
+    GlobalHotkeys,
+    Hotkey(HotkeyAction),
+    #[cfg(windows)]
+    TrayEnabled,
+    #[cfg(windows)]
+    TrayVisibility,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +39,7 @@ enum RowId {
     Section(&'static str),
     Info(&'static str),
     Root(PathBuf),
+    BackgroundDiagnostic(usize),
 }
 
 struct Row {
@@ -109,11 +119,17 @@ impl Row {
     }
 }
 
-#[derive(Debug)]
 pub struct SettingsState {
     focus: SettingsAction,
     top: Option<RowId>,
     viewport_height: usize,
+    pub hotkey_edit: Option<HotkeyEdit>,
+}
+
+pub struct HotkeyEdit {
+    action: HotkeyAction,
+    pub input: TextField,
+    error: Option<String>,
 }
 
 impl Default for SettingsState {
@@ -122,6 +138,7 @@ impl Default for SettingsState {
             focus: SettingsAction::LibraryFolder,
             top: None,
             viewport_height: 0,
+            hotkey_edit: None,
         }
     }
 }
@@ -305,6 +322,46 @@ fn rows(app: &App) -> Vec<Row> {
         rows.push(Row::info("account_status", message));
     }
 
+    rows.push(Row::section("Фоновое управление"));
+    #[cfg(target_os = "linux")]
+    rows.push(Row::info(
+        "mpris",
+        "В Linux медиаклавиши назначаются в системе (MPRIS)",
+    ));
+    #[cfg(not(windows))]
+    let hotkey_label = "Глобальные комбинации (Windows)";
+    #[cfg(windows)]
+    let hotkey_label = "Глобальные комбинации";
+    rows.push(Row::action(
+        SettingsAction::GlobalHotkeys,
+        format!(
+            "{hotkey_label} · {}",
+            enabled_label(app.config.global_hotkeys_enabled)
+        ),
+    ));
+    for action in HotkeyAction::ALL {
+        rows.push(Row::action(
+            SettingsAction::Hotkey(action),
+            format!("{} · {}", action.label(), action.field(&app.config)),
+        ));
+    }
+    #[cfg(windows)]
+    {
+        rows.push(Row::action(
+            SettingsAction::TrayEnabled,
+            format!("Значок в трее · {}", enabled_label(app.config.tray_enabled)),
+        ));
+        if app.config.tray_enabled {
+            rows.push(Row::action(
+                SettingsAction::TrayVisibility,
+                "Свернуть в трей [F8, классическая консоль]",
+            ));
+        }
+    }
+    for (index, message) in app.background_diagnostics.iter().enumerate() {
+        rows.push(Row::new(RowId::BackgroundDiagnostic(index), message));
+    }
+
     rows.push(Row::section("Интерфейс"));
     rows.extend([
         Row::action(
@@ -341,7 +398,12 @@ fn rows(app: &App) -> Vec<Row> {
             }
         }),
     ));
+
     rows
+}
+
+fn enabled_label(enabled: bool) -> &'static str {
+    if enabled { "вкл" } else { "выкл" }
 }
 
 pub fn move_focus(app: &mut App, delta: isize, wrap: bool) {
@@ -384,7 +446,44 @@ pub fn activate(app: &mut App, action: SettingsAction) {
         SettingsAction::CoverMode => app.cycle_cover_mode(),
         SettingsAction::GlyphMode => app.cycle_glyph_palette(),
         SettingsAction::Icons => app.toggle_icon_set(),
+        SettingsAction::GlobalHotkeys => app.toggle_global_hotkeys(),
+        SettingsAction::Hotkey(action) => {
+            let mut input = TextField::default();
+            input.set(action.field(&app.config));
+            app.settings.focus = SettingsAction::Hotkey(action);
+            app.settings.hotkey_edit = Some(HotkeyEdit {
+                action,
+                input,
+                error: None,
+            });
+        }
+        #[cfg(windows)]
+        SettingsAction::TrayEnabled => app.toggle_tray(),
+        #[cfg(windows)]
+        SettingsAction::TrayVisibility => app.tray_toggle_requested = true,
     }
+}
+
+pub fn edit_hotkey(app: &mut App, key: KeyEvent) {
+    let Some(mut edit) = app.settings.hotkey_edit.take() else {
+        return;
+    };
+    match crate::ui::keymap::command_key(key) {
+        Some(KeyCode::Esc) => {}
+        Some(KeyCode::Enter) => {
+            if let Err(error) = app.set_global_hotkey(edit.action, edit.input.as_str()) {
+                edit.error = Some(error);
+                app.settings.hotkey_edit = Some(edit);
+            }
+        }
+        _ => {
+            if edit.input.handle_key(key) {
+                edit.error = None;
+            }
+            app.settings.hotkey_edit = Some(edit);
+        }
+    }
+    app.hitboxes.invalidate();
 }
 
 pub fn draw_settings_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -411,6 +510,21 @@ pub fn draw_settings_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
         .title(" Настройки ")
         .border_style(Style::default().fg(Color::Rgb(115, 135, 160)));
     let viewport = block.inner(popup);
+    if let Some(edit) = app.settings.hotkey_edit.as_ref() {
+        let (before, after) = edit.input.visible_parts(viewport.width);
+        let mut lines = vec![
+            edit.action.label().to_owned(),
+            format!("{before}▌{after}"),
+            "Пример Ctrl+Alt+Space · Enter сохранить · Esc отменить".into(),
+        ];
+        if let Some(error) = &edit.error {
+            lines.push(error.clone());
+        }
+        frame.render_widget(Clear, popup);
+        frame.render_widget(block, popup);
+        frame.render_widget(Paragraph::new(lines.join("\n")), viewport);
+        return;
+    }
     app.settings.viewport_height = viewport.height.into();
     let start = app.settings.first_row(&rows);
     let bottom = start + usize::from(viewport.height);
@@ -516,6 +630,26 @@ mod tests {
             .unwrap()
             .rect
             .as_position()
+    }
+
+    #[test]
+    fn hotkey_editor_rejects_duplicates_and_saves_normalized_text() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.show_settings = true;
+        let action = SettingsAction::Hotkey(HotkeyAction::Previous);
+        activate(&mut app, action.clone());
+        app.settings.hotkey_edit.as_mut().unwrap().input.clear();
+        handle_event(&mut app, Event::Paste("alt + ctrl + right".into()));
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let edit = app.settings.hotkey_edit.as_mut().unwrap();
+        assert!(edit.error.is_some());
+        assert_eq!(app.config.hotkey_previous, "Ctrl+Alt+Left");
+        edit.input.clear();
+        handle_event(&mut app, Event::Paste("win+ctrl+f7".into()));
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.config.hotkey_previous, "Ctrl+Super+F7");
+        assert!(app.settings.hotkey_edit.is_none());
+        assert_eq!(focused(&app), action);
     }
 
     #[test]

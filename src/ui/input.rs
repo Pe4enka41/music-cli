@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::app::local::LocalView;
-use crate::core::types::{PlayerView, SourceTab, TransportState};
+use crate::core::media_controls::Command;
+use crate::core::types::{PlayerView, SourceTab};
 use crate::core::ytm::model::BrowseTarget;
 use crate::ui::hitboxes::HitAction;
 use crate::ui::keymap::{command_key, is_quit_shortcut};
@@ -17,23 +18,22 @@ pub fn handle_event(app: &mut App, evt: Event) {
             code: KeyCode::Media(code),
             kind: KeyEventKind::Press,
             ..
-        }) => match code {
-            MediaKeyCode::PlayPause => app.toggle_pause(),
-            MediaKeyCode::Play
-                if matches!(
-                    app.snapshot.state,
-                    TransportState::Paused | TransportState::Stopped
-                ) =>
-            {
-                app.toggle_pause()
+        }) => {
+            let command = match code {
+                MediaKeyCode::PlayPause => Some(Command::TogglePlayPause),
+                MediaKeyCode::Play => Some(Command::Play),
+                MediaKeyCode::Pause => Some(Command::Pause),
+                MediaKeyCode::TrackNext => Some(Command::Next),
+                MediaKeyCode::TrackPrevious => Some(Command::Previous),
+                MediaKeyCode::Stop => Some(Command::Stop),
+                MediaKeyCode::FastForward => Some(Command::SeekRelative(10_000)),
+                MediaKeyCode::Rewind => Some(Command::SeekRelative(-10_000)),
+                _ => None,
+            };
+            if let Some(command) = command {
+                app.media_command(command);
             }
-            MediaKeyCode::Pause if app.snapshot.state == TransportState::Playing => {
-                app.toggle_pause()
-            }
-            MediaKeyCode::TrackNext => app.next_track(),
-            MediaKeyCode::TrackPrevious => app.prev_track(),
-            _ => {}
-        },
+        }
         Event::Key(KeyEvent {
             code: KeyCode::Media(_),
             ..
@@ -49,6 +49,8 @@ pub fn handle_event(app: &mut App, evt: Event) {
                 if let Some(field) = form.field() {
                     field.insert(&text);
                 }
+            } else if let Some(edit) = app.settings.hotkey_edit.as_mut() {
+                edit.input.insert(&text);
             } else if app.show_folder_picker {
                 app.folder_input.insert(&text);
             } else if app.search_focused && !app.has_modal() {
@@ -72,7 +74,18 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     if is_quit_shortcut(key) {
-        app.should_quit = true;
+        app.media_command(Command::Quit);
+        return;
+    }
+
+    #[cfg(windows)]
+    if command_key(key) == Some(KeyCode::F(8)) {
+        app.tray_toggle_requested = true;
+        return;
+    }
+
+    if app.settings.hotkey_edit.is_some() {
+        settings::edit_hotkey(app, key);
         return;
     }
 
@@ -339,6 +352,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    if app.settings.hotkey_edit.is_some() {
+        return;
+    }
     let point = Position::new(mouse.column, mouse.row);
     let modal = app.has_modal();
     app.hitboxes.point_at(point);
@@ -472,7 +488,7 @@ mod tests {
     #[test]
     fn media_keys_use_transport_even_with_a_focused_form() {
         use crate::core::queue::QueueSource;
-        use crate::core::types::AudioCommand;
+        use crate::core::types::{AudioCommand, TransportState};
         let (mut app, audio, _) = App::for_test(AppConfig::default());
         app.show_folder_picker = true;
         app.snapshot.state = TransportState::Playing;

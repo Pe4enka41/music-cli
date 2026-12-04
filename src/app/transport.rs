@@ -19,6 +19,7 @@ struct OpenIntent {
 #[derive(Default)]
 pub(super) struct Transport {
     active_open: Option<(RequestId, QueueEntryId)>,
+    opened_entry: Option<QueueEntryId>,
     resolving: Option<(ResolveKey, OpenIntent)>,
     prefetch: Option<ResolveKey>,
     prefetched: Option<(ResolveKey, ResolvedSource, Instant)>,
@@ -29,6 +30,7 @@ pub(super) struct Transport {
     prefetch_cancel: Option<CancelOnDrop>,
     open_cancel: Option<CancelOnDrop>,
     opening_source: Option<ResolvedSource>,
+    pause_requested: Option<bool>,
 }
 
 impl App {
@@ -99,6 +101,7 @@ impl App {
     fn send_playable(&mut self, entry: &QueueEntry, playable: Playable, intent: OpenIntent) {
         let request_id = self.alloc_req();
         self.transport.active_open = Some((request_id, entry.id));
+        self.transport.pause_requested = (!intent.autoplay).then_some(true);
         let _ = self.audio.cmd_tx.send(AudioCommand::Open {
             playable,
             autoplay: intent.autoplay,
@@ -325,6 +328,7 @@ impl App {
 
     pub(super) fn handle_opened(&mut self, request_id: RequestId) {
         if self.current_audio_request(request_id) {
+            self.transport.opened_entry = self.transport.active_open.map(|(_, entry)| entry);
             self.transport.open_cancel = None;
             if let Some(resolved) = self.transport.opening_source.take()
                 && self.ytm.account.session.cookies().is_none()
@@ -362,6 +366,11 @@ impl App {
             return;
         };
         if !matches!(entry.source, QueueSource::Ytm(_)) {
+            if self.transport.opened_entry.is_none() {
+                self.transport.active_open = None;
+                self.transport.pause_requested = None;
+                self.pending_stream_meta = None;
+            }
             self.set_status(error.to_string());
             return;
         }
@@ -387,6 +396,7 @@ impl App {
             || !matches!(&error, DecodeError::Http(kind) if kind.needs_refresh())
         {
             self.transport.active_open = None;
+            self.transport.pause_requested = None;
             self.playback_error(&error.to_string());
             return;
         }
@@ -495,6 +505,7 @@ impl App {
         if let Some((request_id, _)) = self.transport.active_open {
             self.transport.active_open = Some((request_id, entry.id));
         }
+        self.transport.opened_entry = Some(entry.id);
         self.queue.move_to(pos);
         self.transport.primed = None;
         self.select_track_in_list(track_id);
@@ -612,6 +623,37 @@ impl App {
             return;
         }
         self.revoke_prime();
+        self.send_seek(target_ms);
+    }
+
+    pub(super) fn media_entry(&self) -> Option<&QueueEntry> {
+        self.queue.current().filter(|entry| {
+            self.transport.opened_entry == Some(entry.id)
+                && self.snapshot.track_id == Some(entry.track_id)
+        })
+    }
+
+    pub(super) fn seek_for_media(&mut self, track_id: &str, position_ms: u64) {
+        if !self
+            .media_snapshot()
+            .accepts_position(track_id, position_ms)
+        {
+            return;
+        }
+        self.revoke_prime();
+        // The callback may have just consumed the gapless transition.
+        if self
+            .media_snapshot()
+            .accepts_position(track_id, position_ms)
+        {
+            self.send_seek(position_ms);
+        } else {
+            self.queue.revision += 1;
+            self.reset_queue_requests();
+        }
+    }
+
+    fn send_seek(&mut self, target_ms: u64) {
         self.queue.revision += 1;
         self.transport.prefetch = None;
         self.transport.prefetched = None;
@@ -623,11 +665,65 @@ impl App {
         });
     }
 
-    pub(super) fn handle_seek_completed(&mut self, request_id: RequestId) {
+    pub(super) fn handle_seek_completed(&mut self, request_id: RequestId, actual_ms: u64) {
         if self.transport.pending_seek == Some(request_id) {
             self.transport.pending_seek = None;
+            self.snapshot.position_ms = actual_ms;
+            self.media_seek_serial += 1;
             self.prime_next_track();
         }
+    }
+
+    pub(super) fn refresh_pause_request(&mut self) {
+        let confirmed = match self.snapshot.state {
+            TransportState::Playing => Some(false),
+            TransportState::Paused => Some(true),
+            _ => None,
+        };
+        if self.transport.pause_requested == confirmed {
+            self.transport.pause_requested = None;
+        }
+    }
+
+    pub(super) fn control_pause(&mut self, paused: Option<bool>) {
+        if let Some((_, intent)) = &mut self.transport.resolving {
+            intent.autoplay = paused.map_or(!intent.autoplay, |paused| !paused);
+            return;
+        }
+        let opening = self.transport.active_open.is_some() && self.transport.opened_entry.is_none();
+        let currently_paused = match self.snapshot.state {
+            _ if opening => Some(false),
+            TransportState::Playing => Some(false),
+            TransportState::Paused => Some(true),
+            _ => None,
+        }
+        .map(|confirmed| self.transport.pause_requested.unwrap_or(confirmed));
+        if let Some(currently_paused) = currently_paused {
+            let desired = paused.unwrap_or(!currently_paused);
+            if desired != currently_paused
+                && self
+                    .audio
+                    .cmd_tx
+                    .send(AudioCommand::SetPaused(desired))
+                    .is_ok()
+            {
+                self.transport.pause_requested = Some(desired);
+            }
+        } else if self.snapshot.state == TransportState::Stopped
+            && (paused.is_none() || (paused == Some(false) && self.media_snapshot().can_play))
+        {
+            self.play_or_restart_queue();
+        }
+    }
+
+    pub(super) fn stop_from_media(&mut self) {
+        self.revoke_prime();
+        self.queue.revision += 1;
+        self.ytm.reset_mix();
+        self.transport = Transport::default();
+        self.pending_stream_meta = None;
+        self.snapshot.state = TransportState::Stopped;
+        let _ = self.audio.cmd_tx.send(AudioCommand::Stop);
     }
 
     pub(super) fn refresh_prime_after_output_change(&mut self) {
@@ -665,6 +761,7 @@ mod tests {
     use crate::config::AppConfig;
     use crate::core::audio::AudioEngine;
     use crate::core::library::tests::TestLibrary;
+    use crate::core::media_controls::{Command, PlaybackStatus, WindowAction};
     use crate::core::queue::ytm_track_id;
     use crate::core::stream::http_source::HttpAudioError;
     use crate::core::stream::http_source::tests::{Server, range, ranged_response, response};
@@ -720,6 +817,190 @@ mod tests {
         };
         app.handle_opened(request_id);
         (request_id, playable.track_id)
+    }
+
+    fn playing_snapshot(app: &mut App, track_id: TrackId) {
+        app.snapshot.track_id = Some(track_id);
+        app.snapshot.state = TransportState::Playing;
+        app.snapshot.duration_ms = Some(12_000);
+        app.snapshot.position_ms = 1_234;
+        app.snapshot.seekable = true;
+    }
+
+    #[test]
+    fn media_commands_dispatch_transport_window_actions_and_quit() {
+        let fixture = TestLibrary::new();
+        let first = fixture.track("first.mp3");
+        let second = fixture.track("second.mp3");
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        app.tracks_by_id.insert(first.id, first.clone());
+        app.tracks_by_id.insert(second.id, second.clone());
+        app.start_local_queue(vec![first.id, second.id], 0, true);
+        opened(&mut app, &audio);
+        audio.try_iter().for_each(drop);
+        playing_snapshot(&mut app, first.id);
+
+        app.media_command(Command::Play);
+        assert!(audio.is_empty());
+        app.media_command(Command::Pause);
+        app.media_command(Command::TogglePlayPause);
+        for paused in [true, false] {
+            assert!(
+                matches!(audio.try_recv(), Ok(AudioCommand::SetPaused(value)) if value == paused)
+            );
+        }
+        app.snapshot.state = TransportState::Paused;
+        app.transport.pause_requested = None;
+        app.media_command(Command::Pause);
+        assert!(audio.is_empty());
+        app.media_command(Command::Play);
+        app.media_command(Command::TogglePlayPause);
+        for paused in [false, true] {
+            assert!(
+                matches!(audio.try_recv(), Ok(AudioCommand::SetPaused(value)) if value == paused)
+            );
+        }
+
+        app.media_command(Command::Next);
+        assert_eq!(opened(&mut app, &audio).1, second.id);
+        assert_eq!(app.queue.position(), Some(1));
+        audio.try_iter().for_each(drop);
+        playing_snapshot(&mut app, second.id);
+        app.media_command(Command::Previous);
+        assert_eq!(opened(&mut app, &audio).1, first.id);
+        assert_eq!(app.queue.position(), Some(0));
+        audio.try_iter().for_each(drop);
+        app.media_command(Command::Stop);
+        assert!(matches!(audio.try_recv(), Ok(AudioCommand::Stop)));
+        assert!(app.media_snapshot().track_id.is_none());
+        assert_eq!(
+            app.media_command(Command::ShowWindow),
+            Some(WindowAction::Show)
+        );
+        assert_eq!(
+            app.media_command(Command::ToggleWindowVisibility),
+            Some(WindowAction::Toggle)
+        );
+        app.media_command(Command::Quit);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn media_seek_requires_an_open_seekable_occurrence_and_rejects_stale_positions() {
+        let fixture = TestLibrary::new();
+        let track = fixture.track("first.mp3");
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        app.tracks_by_id.insert(track.id, track.clone());
+        app.start_local_queue(vec![track.id, track.id], 0, true);
+        opened(&mut app, &audio);
+        audio.try_iter().for_each(drop);
+        playing_snapshot(&mut app, track.id);
+
+        let state = app.media_snapshot();
+        assert_eq!(state.title, track.title);
+        assert_eq!(state.artist, track.artist);
+        assert_eq!(state.album, track.album);
+        assert_eq!(state.status, PlaybackStatus::Playing);
+        assert!(state.can_seek && state.can_next && !state.can_previous);
+        assert_eq!(state.duration_ms, Some(12_000));
+        assert_eq!(state.position_ms, 1_234);
+        let first_id = state.track_id.unwrap();
+        for (track_id, position_ms) in [("/stale".into(), 5_000), (first_id.clone(), 12_001)] {
+            app.media_command(Command::SetPosition {
+                track_id,
+                position_ms,
+            });
+        }
+        assert!(audio.is_empty());
+        app.media_command(Command::SetPosition {
+            track_id: first_id.clone(),
+            position_ms: 5_000,
+        });
+        let Ok(AudioCommand::Seek {
+            target_ms: 5_000,
+            request_id,
+        }) = audio.try_recv()
+        else {
+            panic!("expected matching absolute seek");
+        };
+        app.handle_seek_completed(request_id + 1, 4_999);
+        assert_eq!(app.media_snapshot().seek_serial, 0);
+        app.handle_seek_completed(request_id, 4_999);
+        assert_eq!(app.media_snapshot().seek_serial, 1);
+        assert_eq!(app.media_snapshot().position_ms, 4_999);
+        audio.try_iter().for_each(drop);
+        app.media_command(Command::SeekRelative(-10_000));
+        assert!(matches!(
+            audio.try_recv(),
+            Ok(AudioCommand::Seek { target_ms: 0, .. })
+        ));
+
+        app.media_command(Command::Next);
+        app.media_command(Command::SetPosition {
+            track_id: first_id.clone(),
+            position_ms: 7_000,
+        });
+        assert_eq!(opened(&mut app, &audio).1, track.id);
+        assert_ne!(
+            app.media_snapshot().track_id.as_deref(),
+            Some(first_id.as_str())
+        );
+        audio.try_iter().for_each(drop);
+        app.media_command(Command::SetPosition {
+            track_id: first_id,
+            position_ms: 7_000,
+        });
+        assert!(audio.is_empty());
+    }
+
+    #[test]
+    fn media_snapshot_uses_decoder_seekability_for_youtube_and_never_seeks_live_radio() {
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        let (requested, _) = workers(&mut app);
+        app.start_queue(vec![ytm("SampleID001")], 0, true, None, false);
+        let request = requested.try_recv().unwrap();
+        app.handle_resolve(resolved(request, "http://youtube.invalid/fixture"));
+        let (_, playing) = opened(&mut app, &audio);
+        playing_snapshot(&mut app, playing);
+        let youtube = app.media_snapshot();
+        assert_eq!(youtube.title, "SampleID001");
+        assert_eq!(youtube.artist, "Artist");
+        assert_eq!(youtube.album, "YouTube Music");
+        assert!(youtube.can_seek);
+        app.snapshot.seekable = false;
+        assert!(!app.media_snapshot().can_seek);
+        audio.try_iter().for_each(drop);
+
+        app.active_tab = SourceTab::Radio;
+        app.radio_stations.push(RadioStation {
+            uuid: "fixture".into(),
+            name: "Fixture Radio".into(),
+            url_resolved: "https://radio.invalid/live".into(),
+            tags: String::new(),
+            country: "RU".into(),
+            codec: "MP3".into(),
+            bitrate: 128,
+        });
+        app.play_current_tab_selection();
+        assert!(matches!(
+            audio.try_recv(),
+            Ok(AudioCommand::PrimeNext { .. })
+        ));
+        let (_, playing) = opened(&mut app, &audio);
+        playing_snapshot(&mut app, playing);
+        app.snapshot.duration_ms = None;
+        let radio = app.media_snapshot();
+        assert_eq!(radio.title, "Fixture Radio");
+        assert_eq!(radio.album, "Radio");
+        assert_eq!(radio.duration_ms, None);
+        assert!(!radio.can_seek);
+        audio.try_iter().for_each(drop);
+        app.media_command(Command::SetPosition {
+            track_id: radio.track_id.unwrap(),
+            position_ms: 500,
+        });
+        app.media_command(Command::SeekRelative(10_000));
+        assert!(audio.is_empty());
     }
 
     #[test]

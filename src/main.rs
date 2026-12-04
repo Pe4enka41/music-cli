@@ -162,6 +162,10 @@ fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
     };
 
     let mut replay = replay.into_iter();
+    #[cfg(windows)]
+    let mut background = core::media_controls::Background::start();
+    #[cfg(not(windows))]
+    let background = core::media_controls::Background::start();
 
     let frame_budget = Duration::from_millis(33); // ~30 fps
     let mut last_tick = Instant::now();
@@ -173,6 +177,28 @@ fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
             last_tick = now;
 
             app.tick(dt);
+            #[cfg(windows)]
+            background.configure(&app.config);
+            for message in background.diagnostics.try_iter() {
+                app.record_background_diagnostic(&message);
+            }
+            // Bound the work on each frame even if another process floods the session bus.
+            for command in background.commands.try_iter().take(64) {
+                if let Some(action) = app.media_command(command) {
+                    background.window(action);
+                }
+                if app.should_quit {
+                    return Ok(());
+                }
+            }
+            #[cfg(windows)]
+            if std::mem::take(&mut app.tray_toggle_requested)
+                && let Some(action) =
+                    app.media_command(core::media_controls::Command::ToggleWindowVisibility)
+            {
+                background.window(action);
+            }
+            background.publish(app.media_snapshot());
             terminal.draw(|f| ui::draw(f, &mut app))?;
             if app.graphics.prepare_output(terminal.backend_mut())? {
                 terminal.clear()?;
@@ -204,6 +230,7 @@ fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
         Ok(())
     })();
 
+    drop(background);
     let cleanup = app.graphics.cleanup(terminal.backend_mut());
     if res.is_err() || cleanup.is_err() {
         let _ = ui::terminal_graphics::erase_all(session.protocol, terminal.backend_mut());

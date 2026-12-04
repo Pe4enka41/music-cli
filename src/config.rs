@@ -40,6 +40,11 @@ pub struct AppConfig {
     pub output_mode: OutputMode,
     pub favorite_stations: Vec<RadioStation>,
     pub ytm_save_session: bool,
+    pub global_hotkeys_enabled: bool,
+    pub hotkey_play_pause: String,
+    pub hotkey_next: String,
+    pub hotkey_previous: String,
+    pub tray_enabled: bool,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -93,6 +98,11 @@ impl<'de> Deserialize<'de> for AppConfig {
             output_mode,
             favorite_stations,
             ytm_save_session,
+            global_hotkeys_enabled,
+            hotkey_play_pause,
+            hotkey_next,
+            hotkey_previous,
+            tray_enabled,
         );
         if let Some(serde_json::Value::Array(views)) = fields.remove("tab_views") {
             for (saved, value) in config.tab_views.iter_mut().zip(views) {
@@ -136,6 +146,11 @@ impl Default for AppConfig {
             output_mode: OutputMode::Shared,
             favorite_stations: Vec::new(),
             ytm_save_session: false,
+            global_hotkeys_enabled: true,
+            hotkey_play_pause: "Ctrl+Alt+Space".into(),
+            hotkey_next: "Ctrl+Alt+Right".into(),
+            hotkey_previous: "Ctrl+Alt+Left".into(),
+            tray_enabled: true,
             extra: BTreeMap::new(),
         }
     }

@@ -6,6 +6,12 @@ use std::hash::{Hash, Hasher};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueEntryId(u64);
 
+impl QueueEntryId {
+    pub fn media_track_id(self) -> String {
+        format!("/org/mpris/MediaPlayer2/Track/{}", self.0)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum QueueSource {
     Local,

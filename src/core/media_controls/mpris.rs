@@ -1,0 +1,416 @@
+use super::{Command, Events, PlaybackStatus, Shared, Snapshot};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use zbus::connection::Builder;
+use zbus::zvariant::{ObjectPath, Value};
+use zbus::{Result, fdo, interface};
+
+const NAME: &str = "org.mpris.MediaPlayer2.music_cli";
+const PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+const INTERVAL: Duration = Duration::from_millis(50);
+
+pub(super) fn start(shared: Arc<Shared>, events: Events) -> std::io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("music-mpris".into())
+        .spawn(move || {
+            let result =
+                async_io::block_on(futures_lite::future::race(serve(&shared, &events), async {
+                    while !shared.stopping() {
+                        async_io::Timer::after(INTERVAL).await;
+                    }
+                    Ok(())
+                }));
+            if let Err(error) = result {
+                events.diagnostic(format!("MPRIS недоступен: {error}"));
+            }
+        })
+}
+
+async fn serve(shared: &Arc<Shared>, events: &Events) -> Result<()> {
+    let builder = Builder::session()?
+        .serve_at(PATH, Root(events.clone()))?
+        .serve_at(
+            PATH,
+            Player {
+                shared: Arc::clone(shared),
+                events: events.clone(),
+            },
+        )?
+        .name(NAME)?;
+    let connection = futures_lite::future::race(builder.build(), async {
+        async_io::Timer::after(Duration::from_secs(3)).await;
+        Err(zbus::Error::Failure(
+            "истекло время подключения к шине D-Bus".into(),
+        ))
+    })
+    .await?;
+    let player = connection
+        .object_server()
+        .interface::<_, Player>(PATH)
+        .await?;
+    let mut previous = Snapshot::default();
+    loop {
+        let current = shared.snapshot();
+        let changed = changed_properties(&current, &previous);
+        if !changed.is_empty() {
+            connection
+                .emit_signal(
+                    None::<&str>,
+                    PATH,
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    &(PLAYER, changed, Vec::<&str>::new()),
+                )
+                .await?;
+        }
+        if current.seek_serial != previous.seek_serial
+            && current.can_seek
+            && current.track_id == previous.track_id
+        {
+            Player::seeked(player.signal_emitter(), micros(current.position_ms)).await?;
+        }
+        previous = current;
+        async_io::Timer::after(INTERVAL).await;
+    }
+}
+
+struct Root(Events);
+
+#[interface(name = "org.mpris.MediaPlayer2")]
+impl Root {
+    fn quit(&self) {
+        self.0.send(Command::Quit);
+    }
+
+    fn raise(&self) {
+        self.0.send(Command::ShowWindow);
+    }
+
+    #[zbus(property)]
+    fn can_quit(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn can_raise(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn has_track_list(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn identity(&self) -> &str {
+        "music-cli"
+    }
+
+    #[zbus(property)]
+    fn supported_uri_schemes(&self) -> Vec<&str> {
+        vec![]
+    }
+
+    #[zbus(property)]
+    fn supported_mime_types(&self) -> Vec<&str> {
+        vec![]
+    }
+}
+
+struct Player {
+    shared: Arc<Shared>,
+    events: Events,
+}
+
+#[interface(name = "org.mpris.MediaPlayer2.Player")]
+impl Player {
+    fn play(&self) {
+        self.events.send(Command::Play);
+    }
+
+    fn pause(&self) {
+        self.events.send(Command::Pause);
+    }
+
+    fn play_pause(&self) {
+        self.events.send(Command::TogglePlayPause);
+    }
+
+    fn next(&self) {
+        if self.can_go_next() {
+            self.events.send(Command::Next);
+        }
+    }
+
+    fn previous(&self) {
+        if self.can_go_previous() {
+            self.events.send(Command::Previous);
+        }
+    }
+
+    fn stop(&self) {
+        self.events.send(Command::Stop);
+    }
+
+    fn seek(&self, offset: i64) {
+        if self.can_seek() {
+            self.events.send(Command::SeekRelative(offset / 1000));
+        }
+    }
+
+    fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
+        let state = self.shared.snapshot();
+        if position >= 0
+            && state
+                .duration_ms
+                .is_none_or(|duration| position <= micros(duration))
+            && state.accepts_position(track_id.as_str(), (position / 1000) as u64)
+        {
+            self.events.send(Command::SetPosition {
+                track_id: track_id.to_string(),
+                position_ms: (position / 1000) as u64,
+            });
+        }
+    }
+
+    fn open_uri(&self, _uri: &str) -> fdo::Result<()> {
+        Err(fdo::Error::NotSupported(
+            "Opening URIs via MPRIS is unavailable".into(),
+        ))
+    }
+
+    #[zbus(signal)]
+    async fn seeked(emitter: &zbus::object_server::SignalEmitter<'_>, position: i64) -> Result<()>;
+
+    #[zbus(property)]
+    fn playback_status(&self) -> &str {
+        status_name(self.shared.snapshot().status)
+    }
+
+    #[zbus(property)]
+    fn metadata(&self) -> HashMap<&'static str, Value<'static>> {
+        metadata(&self.shared.snapshot())
+    }
+
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn position(&self) -> i64 {
+        micros(self.shared.snapshot().position_ms)
+    }
+
+    #[zbus(property)]
+    fn can_go_next(&self) -> bool {
+        self.shared.snapshot().can_next
+    }
+
+    #[zbus(property)]
+    fn can_go_previous(&self) -> bool {
+        self.shared.snapshot().can_previous
+    }
+
+    #[zbus(property)]
+    fn can_play(&self) -> bool {
+        self.shared.snapshot().can_play
+    }
+
+    #[zbus(property)]
+    fn can_pause(&self) -> bool {
+        self.shared.snapshot().can_pause
+    }
+
+    #[zbus(property)]
+    fn can_seek(&self) -> bool {
+        self.shared.snapshot().can_seek
+    }
+
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn can_control(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn rate(&self) -> f64 {
+        1.0
+    }
+
+    #[zbus(property)]
+    fn set_rate(&self, rate: f64) -> fdo::Result<()> {
+        match rate {
+            1.0 => Ok(()),
+            0.0 => {
+                self.pause();
+                Ok(())
+            }
+            _ => Err(fdo::Error::InvalidArgs(
+                "Only playback rate 1.0 is supported".into(),
+            )),
+        }
+    }
+
+    #[zbus(property)]
+    fn minimum_rate(&self) -> f64 {
+        1.0
+    }
+
+    #[zbus(property)]
+    fn maximum_rate(&self) -> f64 {
+        1.0
+    }
+
+    #[zbus(property)]
+    fn volume(&self) -> f64 {
+        f64::from(self.shared.snapshot().volume_percent) / 100.0
+    }
+
+    #[zbus(property)]
+    fn set_volume(&self, volume: f64) -> fdo::Result<()> {
+        if !volume.is_finite() {
+            return Err(fdo::Error::InvalidArgs("Volume must be finite".into()));
+        }
+        self.events.send(Command::SetVolume(
+            (volume.clamp(0.0, 1.0) * 100.0).round() as u8
+        ));
+        Ok(())
+    }
+}
+
+fn micros(ms: u64) -> i64 {
+    ms.saturating_mul(1000).min(i64::MAX as u64) as i64
+}
+
+fn status_name(status: PlaybackStatus) -> &'static str {
+    match status {
+        PlaybackStatus::Playing => "Playing",
+        PlaybackStatus::Paused => "Paused",
+        PlaybackStatus::Stopped => "Stopped",
+    }
+}
+
+fn metadata(state: &Snapshot) -> HashMap<&'static str, Value<'static>> {
+    let Some(path) = state
+        .track_id
+        .clone()
+        .and_then(|id| ObjectPath::try_from(id).ok())
+    else {
+        return HashMap::new();
+    };
+    let mut fields = HashMap::from([
+        ("mpris:trackid", Value::from(path)),
+        ("xesam:title", Value::from(state.title.clone())),
+        ("xesam:artist", Value::from(vec![state.artist.clone()])),
+        ("xesam:album", Value::from(state.album.clone())),
+    ]);
+    if let Some(duration) = state.duration_ms {
+        fields.insert("mpris:length", Value::from(micros(duration)));
+    }
+    fields
+}
+
+fn changed_properties(
+    current: &Snapshot,
+    previous: &Snapshot,
+) -> HashMap<&'static str, Value<'static>> {
+    let mut changed = HashMap::new();
+    if current.metadata_changed(previous) {
+        changed.insert("Metadata", Value::from(metadata(current)));
+    }
+    if current.status != previous.status {
+        changed.insert("PlaybackStatus", Value::from(status_name(current.status)));
+    }
+    if current.volume_percent != previous.volume_percent {
+        changed.insert(
+            "Volume",
+            Value::from(f64::from(current.volume_percent) / 100.0),
+        );
+    }
+    for (name, new, old) in [
+        ("CanGoNext", current.can_next, previous.can_next),
+        ("CanGoPrevious", current.can_previous, previous.can_previous),
+        ("CanPlay", current.can_play, previous.can_play),
+        ("CanPause", current.can_pause, previous.can_pause),
+        ("CanSeek", current.can_seek, previous.can_seek),
+    ] {
+        if new != old {
+            changed.insert(name, Value::from(new));
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::{bounded, unbounded};
+
+    fn track() -> Snapshot {
+        Snapshot {
+            track_id: Some("/org/mpris/MediaPlayer2/Track/1".into()),
+            title: "title".into(),
+            artist: "artist".into(),
+            album: "album".into(),
+            duration_ms: Some(5_000),
+            position_ms: 2_500,
+            can_seek: true,
+            status: PlaybackStatus::Playing,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn positions_are_in_microseconds_and_seek_requires_a_matching_seekable_track() {
+        let shared = Arc::new(Shared::default());
+        *shared.state.lock().unwrap() = track();
+        let (commands, inbox) = bounded(8);
+        let (diagnostics, _) = unbounded();
+        let player = Player {
+            shared: Arc::clone(&shared),
+            events: Events {
+                commands,
+                diagnostics,
+            },
+        };
+        assert_eq!(player.position(), 2_500_000);
+        for (path, position) in [
+            ("/stale", 500_000),
+            ("/org/mpris/MediaPlayer2/Track/1", -1),
+            ("/org/mpris/MediaPlayer2/Track/1", 5_000_001),
+        ] {
+            player.set_position(ObjectPath::try_from(path).unwrap(), position);
+        }
+        assert!(inbox.is_empty());
+        let id = "/org/mpris/MediaPlayer2/Track/1";
+        player.set_position(ObjectPath::try_from(id).unwrap(), 1_234_000);
+        player.seek(-700_000);
+        assert_eq!(
+            inbox.try_recv().unwrap(),
+            Command::SetPosition {
+                track_id: id.into(),
+                position_ms: 1234,
+            }
+        );
+        assert_eq!(inbox.try_recv().unwrap(), Command::SeekRelative(-700));
+        shared.state.lock().unwrap().can_seek = false;
+        player.set_position(ObjectPath::try_from(id).unwrap(), 500_000);
+        player.seek(500_000);
+        assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn changed_properties_skip_position_ticks_and_metadata_uses_an_object_path() {
+        let state = track();
+        let metadata = metadata(&state);
+        assert!(matches!(metadata["mpris:trackid"], Value::ObjectPath(_)));
+        assert_eq!(metadata["mpris:length"], Value::I64(5_000_000));
+        let mut updated = state.clone();
+        updated.position_ms += 1;
+        assert!(changed_properties(&updated, &state).is_empty());
+        updated.status = PlaybackStatus::Paused;
+        updated.can_seek = false;
+        let changed = changed_properties(&updated, &state);
+        assert_eq!(changed.len(), 2);
+        assert_eq!(changed["PlaybackStatus"], Value::from("Paused"));
+        assert_eq!(changed["CanSeek"], Value::Bool(false));
+    }
+}

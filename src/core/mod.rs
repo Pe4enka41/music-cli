@@ -4,6 +4,7 @@ pub mod diagnostics;
 pub mod fft;
 pub mod library;
 pub mod lyrics;
+pub mod media_controls;
 pub mod queue;
 pub mod stream;
 pub mod types;
