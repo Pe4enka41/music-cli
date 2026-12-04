@@ -165,19 +165,57 @@ $explicitName = $PSBoundParameters.ContainsKey("CommandName")
     $previousTls = [Net.ServicePointManager]::SecurityProtocol
     try {
         [Net.ServicePointManager]::SecurityProtocol = $previousTls -bor [Net.SecurityProtocolType]::Tls12
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing
-        $tag = $release.tag_name
+        $release = $null
+        $tag = $null
+        try {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing -Headers @{ "User-Agent" = "music-cli-installer" }
+            $tag = $release.tag_name
+        } catch {
+            # Fallback to web redirect when GitHub API rate-limits shared VPN/NAT IPs.
+            $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+            $req.AllowAutoRedirect = $false
+            $req.UserAgent = "music-cli-installer"
+            $resp = $null
+            try {
+                $resp = $req.GetResponse()
+                $loc = $resp.Headers["Location"]
+            } finally {
+                if ($resp) { $resp.Close() }
+            }
+            if ($loc -and $loc -match '/releases/tag/([a-zA-Z0-9][a-zA-Z0-9._-]*)$') {
+                $tag = $Matches[1]
+            } else {
+                throw
+            }
+        }
         if (!$tag -or $tag -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') { throw "Invalid release tag." }
         $assetName = if ([Environment]::Is64BitOperatingSystem) { "music.exe" } else { "music-windows-x86.exe" }
-        $asset = $release.assets | Where-Object Name -EQ $assetName | Select-Object -First 1
-        if (!$asset) { throw "No $assetName in $tag. A manual source build needs Rust and MSVC and may use several GB." }
+        $asset = if ($release) { $release.assets | Where-Object Name -EQ $assetName | Select-Object -First 1 } else { $null }
+        if ($release -and !$asset) { throw "No $assetName in $tag. A manual source build needs Rust and MSVC and may use several GB." }
         $candidate = Join-Path $stage $assetName
         $baseUrl = "https://github.com/$repo/releases/download/$tag"
-        Invoke-WebRequest -Uri "$baseUrl/$assetName" -OutFile $candidate -UseBasicParsing
+        try {
+            Invoke-WebRequest -Uri "$baseUrl/$assetName" -OutFile $candidate -UseBasicParsing
+        } catch {
+            throw "No $assetName in $tag (or download failed). A manual source build needs Rust and MSVC and may use several GB."
+        }
         $actual = Get-MusicHash $candidate
-        if ($release.assets | Where-Object Name -EQ "SHA256SUMS") {
-            $sums = Join-Path $stage "SHA256SUMS"
-            Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
+        $hasSums = $false
+        $sums = Join-Path $stage "SHA256SUMS"
+        if ($release) {
+            if ($release.assets | Where-Object Name -EQ "SHA256SUMS") {
+                Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
+                $hasSums = $true
+            }
+        } else {
+            try {
+                Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
+                $hasSums = $true
+            } catch {
+                $hasSums = $false
+            }
+        }
+        if ($hasSums) {
             $checksumPattern = '^([a-fA-F0-9]{64})\s+\*?(?:\./)?' + [regex]::Escape($assetName) + '\s*$'
             $expected = @(Get-Content -LiteralPath $sums | ForEach-Object {
                 if ($_ -match $checksumPattern) { $Matches[1] }
@@ -185,7 +223,7 @@ $explicitName = $PSBoundParameters.ContainsKey("CommandName")
             if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
                 throw "SHA-256 mismatch or missing/duplicate checksum for $assetName."
             }
-        } elseif ($asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
+        } elseif ($asset -and $asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
             if ($Matches[1] -ne $actual) { throw "SHA-256 mismatch for $assetName." }
         } else {
             Write-Warning "$tag has no SHA256SUMS asset or SHA-256 metadata."

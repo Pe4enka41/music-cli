@@ -149,16 +149,31 @@ cleanup() {
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
-fetch "https://api.github.com/repos/$repo/releases/latest" "$stage/release.json" ||
-    die "Could not read the latest release metadata."
-tag=$(sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([a-zA-Z0-9._-]*\)".*/\1/p' "$stage/release.json")
+has_release_json=0
+if fetch "https://api.github.com/repos/$repo/releases/latest" "$stage/release.json"; then
+    has_release_json=1
+    tag=$(sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([a-zA-Z0-9._-]*\)".*/\1/p' "$stage/release.json")
+else
+    # Fallback to web redirect when GitHub API rate-limits shared VPN/NAT IPs.
+    latest_url=""
+    if command -v curl >/dev/null 2>&1; then
+        latest_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest" 2>/dev/null || :)
+    elif command -v wget >/dev/null 2>&1; then
+        latest_url=$(wget --max-redirect=5 --spider -S "https://github.com/$repo/releases/latest" 2>&1 | awk '/^  Location: / { loc=$2 } END { gsub(/\r/, "", loc); print loc }')
+    fi
+    case "$latest_url" in
+        */releases/tag/*) tag=${latest_url##*/releases/tag/} ;;
+        *) die "Could not read the latest release metadata." ;;
+    esac
+fi
 case "$tag" in ''|.|..|*[!a-zA-Z0-9._-]*) die "Invalid release tag." ;; esac
 release="https://github.com/$repo/releases/download/$tag"
 release_has_asset() {
+    [ "$has_release_json" -eq 1 ] || return 1
     awk -F '"' -v asset="$1" '$2 == "name" && $4 == asset { found = 1 } END { exit !found }' "$stage/release.json"
 }
 
-if [ "$os" = Darwin ] && ! release_has_asset "$asset"; then
+if [ "$os" = Darwin ] && [ "$has_release_json" -eq 1 ] && ! release_has_asset "$asset"; then
     printf '%s has no %s. Building from source (%s).\n' "$tag" "$asset" "$ref"
     src_tmp=$(mktemp -d "${TMPDIR:-/tmp}/music-cli.XXXXXXXX")
     fetch "https://codeload.github.com/$repo/tar.gz/$ref" "$src_tmp/source.tar.gz" ||
@@ -179,11 +194,16 @@ fi
 
 actual=$(hash_file "$stage/player")
 [ "${#actual}" -eq 64 ] || die "Could not compute the release SHA-256."
-if [ "$os" = Darwin ] || release_has_asset SHA256SUMS; then
-    fetch "$release/SHA256SUMS" "$stage/sums" || die "Could not download SHA256SUMS."
-    expected=$(awk -v asset="$asset" '{ file=$2; sub(/\r$/, "", file); sub(/^\*/, "", file); sub(/^\.\//, "", file); if (file == asset) print tolower($1) }' "$stage/sums")
-    [ -n "$expected" ] && [ "$actual" = "$expected" ] ||
-        die "SHA-256 mismatch or missing/duplicate checksum for $asset."
+if [ "$os" = Darwin ] || [ "$has_release_json" -eq 0 ] || release_has_asset SHA256SUMS; then
+    if fetch "$release/SHA256SUMS" "$stage/sums"; then
+        expected=$(awk -v asset="$asset" '{ file=$2; sub(/\r$/, "", file); sub(/^\*/, "", file); sub(/^\.\//, "", file); if (file == asset) print tolower($1) }' "$stage/sums")
+        [ -n "$expected" ] && [ "$actual" = "$expected" ] ||
+            die "SHA-256 mismatch or missing/duplicate checksum for $asset."
+    elif [ "$os" = Darwin ] || [ "$has_release_json" -eq 1 ]; then
+        die "Could not download SHA256SUMS."
+    else
+        printf '%s has no SHA256SUMS asset.\n' "$tag" >&2
+    fi
 else
     printf '%s has no SHA256SUMS asset.\n' "$tag" >&2
 fi
