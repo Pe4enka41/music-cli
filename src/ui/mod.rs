@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod art_widget;
 mod compact_player;
 pub mod cover_pane;
@@ -31,7 +32,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         tab: app.active_tab,
         view: app.view_mode,
         ytm: app.showing_ytm(),
-        palette: app.config.glyph_palette,
+        palette: app.requested_palette(),
     };
     let modal = app.has_modal();
     app.graphics.begin_frame(context, modal);
@@ -110,6 +111,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.show_help {
         draw_help_overlay(frame, area, app.active_tab);
     }
+    if app.compatibility_mode() {
+        appearance::apply_compatibility(frame.buffer_mut());
+    }
 }
 
 fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -162,6 +166,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         .config_save_error
         .as_deref()
         .or_else(|| app.status_msg.as_ref().map(|(message, _)| message.as_str()));
+    let fallback = app.hd_fallback();
+    let status = status.or(fallback.as_deref());
     let text = if let Some(msg) = status {
         Line::from(vec![
             Span::styled(

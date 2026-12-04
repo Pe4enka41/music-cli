@@ -86,7 +86,7 @@ impl Replies {
         } else if self.sixel {
             GraphicsProtocol::Sixel
         } else {
-            return unavailable("терминал не подтвердил графический протокол");
+            return unavailable("терминал не подтвердил Kitty, Sixel или iTerm2");
         };
         let cell = self
             .cell

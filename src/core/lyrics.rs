@@ -1,4 +1,4 @@
-use crate::config::{app_data_dir, atomic_write};
+use crate::config::atomic_write;
 use crate::core::types::{TrackId, TrackSource};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use lofty::file::TaggedFileExt;
@@ -187,9 +187,7 @@ fn load_embedded_lyrics(audio_path: &Path) -> Option<LyricsState> {
 }
 
 fn cache_file_for(track_id: TrackId) -> PathBuf {
-    app_data_dir()
-        .join("lyrics_cache")
-        .join(format!("{track_id:016x}.json"))
+    crate::config::lyrics_cache_dir().join(format!("{track_id:016x}.json"))
 }
 
 fn load_cached_lyrics(track_id: TrackId) -> Option<LyricsState> {

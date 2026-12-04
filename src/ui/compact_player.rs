@@ -3,7 +3,7 @@ use crate::core::types::{CoverMode, GlyphPalette, TransportState, format_time_ms
 use crate::ui::art_widget::AsciiFrameWidget;
 use crate::ui::cover_pane::request_cover;
 use crate::ui::hitboxes::HitAction;
-use crate::ui::icons::fit_cells;
+use crate::ui::icons::{cells, fit_cells};
 use crate::ui::terminal_graphics::Surface;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -39,8 +39,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         rows[0]
     };
     frame.render_widget(
-        Paragraph::new("─".repeat(usize::from(divider.width)))
-            .style(Style::new().fg(Color::Rgb(56, 64, 82))),
+        Paragraph::new(
+            app.hd_fallback()
+                .unwrap_or_else(|| "─".repeat(usize::from(divider.width))),
+        )
+        .style(Style::new().fg(Color::Rgb(56, 64, 82))),
         divider,
     );
     if show_cover {
@@ -53,7 +56,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 rect.width.into(),
                 rect.height.into(),
                 CoverMode::StaticGlow,
-                GlyphPalette::HalfBlock,
+                app.graphics.caps().effective(app.requested_palette()),
                 0.0,
                 None,
             );
@@ -112,7 +115,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         "–:––".into()
     };
-    let time_width = (time.len() + 2) as u16;
+    let time_width = cells(&time).saturating_add(2);
     let [time_area, progress] =
         Layout::horizontal([Constraint::Length(time_width), Constraint::Min(0)]).areas(rows[2]);
     frame.render_widget(Paragraph::new(time).style(muted), time_area);

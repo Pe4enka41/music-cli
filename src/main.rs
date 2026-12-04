@@ -1,4 +1,5 @@
 mod app;
+mod cache;
 mod config;
 mod core;
 mod ui;
@@ -13,6 +14,8 @@ use crossterm::terminal::{
 use crossterm::{cursor::Show, execute};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::widgets::Paragraph;
+use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -21,6 +24,7 @@ use ui::terminal_graphics::{GraphicsProtocol, probe};
 #[derive(Default)]
 struct TerminalSession {
     protocol: GraphicsProtocol,
+    enhanced_input: bool,
 }
 
 impl Drop for TerminalSession {
@@ -29,14 +33,59 @@ impl Drop for TerminalSession {
         if std::thread::panicking() {
             let _ = ui::terminal_graphics::erase_all(self.protocol, &mut stdout);
         }
-        let _ = execute!(
-            stdout,
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            LeaveAlternateScreen,
-            Show
-        );
+        if self.enhanced_input {
+            let _ = execute!(stdout, DisableBracketedPaste, DisableMouseCapture);
+        }
+        let _ = execute!(stdout, LeaveAlternateScreen, Show);
         let _ = disable_raw_mode();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Play {
+        paths: Vec<PathBuf>,
+        compatibility: bool,
+    },
+    Help,
+    Version,
+    CacheInfo,
+    ClearCache,
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Action {
+    let args: Vec<_> = args.into_iter().collect();
+    if let [argument] = args.as_slice() {
+        match argument.to_str() {
+            Some("--version") => return Action::Version,
+            Some("--help") => return Action::Help,
+            Some("--cache-info") => return Action::CacheInfo,
+            Some("--clear-cache") => return Action::ClearCache,
+            _ => {}
+        }
+    }
+    let mut paths = Vec::new();
+    let mut compatibility = false;
+    let mut positional = false;
+    for arg in args {
+        if !positional {
+            match arg.to_str() {
+                Some("--") => {
+                    positional = true;
+                    continue;
+                }
+                Some("--ascii" | "--compatibility") => {
+                    compatibility = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        paths.push(PathBuf::from(arg));
+    }
+    Action::Play {
+        paths,
+        compatibility,
     }
 }
 
@@ -48,26 +97,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{}", core::diagnostics::redact(&backtrace.to_string()));
         }
     }));
-    let cli_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    match parse_args(std::env::args_os().skip(1)) {
+        Action::Version => println!("music-cli {}", env!("CARGO_PKG_VERSION")),
+        Action::Help => println!(
+            "music [--ascii] [--] [PATH ...]\n  --ascii        Compatibility mode for this run\n  --cache-info   Show data and cache paths and sizes\n  --clear-cache  Remove library and lyrics caches\n  --version      Print the version"
+        ),
+        Action::CacheInfo => cache::print_info()?,
+        Action::ClearCache => cache::clear()?,
+        Action::Play {
+            paths,
+            compatibility,
+        } => run(paths, compatibility)?,
+    }
+    Ok(())
+}
 
-    let mut app =
-        App::new(cli_paths).map_err(|error| io::Error::other(core::diagnostics::redact(&error)))?;
-
+fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
+    let compatibility = compatibility || ui::appearance::auto_compatibility();
+    let _encoding = ui::appearance::ConsoleEncoding::utf8();
     enable_raw_mode()?;
     let mut session = TerminalSession::default();
     let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste
-    )?;
-    let (caps, replay) = probe(&mut stdout);
-    session.protocol = caps.protocol();
-    app.graphics.set_caps(caps);
+    execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
+    terminal.draw(|frame| {
+        frame.render_widget(Paragraph::new("music-cli - Загрузка..."), frame.area());
+    })?;
+
+    let mut app = App::new(paths, compatibility)
+        .map_err(|error| io::Error::other(core::diagnostics::redact(&error)))?;
+    // Display the interface immediately, before the capability probe waits for replies.
+    terminal.draw(|frame| ui::draw(frame, &mut app))?;
+    let replay = if app.compatibility_mode() {
+        Vec::new()
+    } else {
+        session.enhanced_input = true;
+        execute!(
+            terminal.backend_mut(),
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
+        let (caps, replay) = probe(terminal.backend_mut());
+        session.protocol = caps.protocol();
+        app.graphics.set_caps(caps);
+        replay
+    };
 
     let mut replay = replay.into_iter();
 

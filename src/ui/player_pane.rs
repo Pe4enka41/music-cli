@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::core::types::{RepeatMode, TransportState, format_time_ms};
 use crate::ui::cover_pane;
 use crate::ui::hitboxes::HitAction;
-use crate::ui::icons::{ControlIcons, cells};
+use crate::ui::icons::{ControlIcons, cells, fit_cells};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -46,20 +46,26 @@ fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: 
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            artist,
+            fit_cells(artist, artist_area.width),
             Style::default().fg(Color::Rgb(135, 145, 165)),
         )))
         .alignment(Alignment::Center),
         artist_area,
     );
 
+    let show_badge = !badge.is_empty() && cells(&badge).saturating_add(6) <= title_area.width;
+    let title_width = if show_badge {
+        title_area.width - cells(&badge) - 2
+    } else {
+        title_area.width
+    };
     let mut spans = vec![Span::styled(
-        title,
+        fit_cells(title, title_width),
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD),
     )];
-    if !badge.is_empty() {
+    if show_badge {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
             badge,
@@ -73,7 +79,7 @@ fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: 
 }
 
 fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rect) {
-    let icons = ControlIcons::for_set(app.config.icon_set);
+    let icons = ControlIcons::for_set(app.icon_set());
     let is_playing = app.snapshot.state == TransportState::Playing;
     let play_glyph = if is_playing { "||" } else { icons.play };
 

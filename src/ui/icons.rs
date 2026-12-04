@@ -62,13 +62,14 @@ impl ControlIcons {
 }
 
 pub fn cells(s: &str) -> u16 {
-    s.width().try_into().unwrap_or(u16::MAX)
+    s.graphemes(true)
+        .map(UnicodeWidthStr::width)
+        .sum::<usize>()
+        .try_into()
+        .unwrap_or(u16::MAX)
 }
 
 pub fn fit_cells(s: &str, width: u16) -> &str {
-    if s.width() <= usize::from(width) {
-        return s;
-    }
     let mut remaining = usize::from(width);
     for (index, grapheme) in s.grapheme_indices(true) {
         let Some(rest) = remaining.checked_sub(grapheme.width()) else {
@@ -125,5 +126,10 @@ mod tests {
         assert_eq!(cells("a界е\u{301}"), 4);
         assert_eq!(fit_cells("a界е\u{301}z", 4), "a界е\u{301}");
         assert_eq!(fit_cells("a界е\u{301}z", 2), "a");
+        let title = "日本語👩‍🎤e\u{301}曲";
+        assert_eq!(cells(title), 11);
+        assert_eq!(fit_cells(title, 7), "日本語");
+        assert_eq!(fit_cells(title, 8), "日本語👩‍🎤");
+        assert_eq!(fit_cells(title, 9), "日本語👩‍🎤e\u{301}");
     }
 }

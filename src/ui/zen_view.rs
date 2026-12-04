@@ -152,7 +152,7 @@ fn draw_centered_cover(frame: &mut Frame, app: &mut App, area: Rect) {
                 frame.buffer_mut(),
                 rect,
                 image,
-                app.config.glyph_palette == GlyphPalette::Ascii,
+                app.requested_palette() == GlyphPalette::Ascii,
             );
         }
     }
@@ -590,7 +590,7 @@ fn draw_side_focused_lyrics(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_zen_transport(frame: &mut Frame, app: &mut App, area: Rect) {
-    let icons = ControlIcons::for_set(app.config.icon_set);
+    let icons = ControlIcons::for_set(app.icon_set());
     let icon = if app.snapshot.state == TransportState::Playing {
         icons.play
     } else {

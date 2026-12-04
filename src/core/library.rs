@@ -103,7 +103,7 @@ fn classify_entry(entry: DirEntry) -> std::io::Result<LibraryEntry> {
     })
 }
 
-fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

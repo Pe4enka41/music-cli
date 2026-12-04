@@ -190,7 +190,7 @@ pub fn layout_for(app: &App, area: Rect) -> CoverLayout {
 }
 
 pub fn draw_layout(frame: &mut Frame, app: &mut App, placement: CoverLayout) {
-    let palette = app.graphics.caps().effective(app.config.glyph_palette);
+    let palette = app.graphics.caps().effective(app.requested_palette());
     let native = app.graphics.enabled();
     let cover = placement.cover;
     let mode = app.config.cover_mode;
@@ -246,7 +246,17 @@ pub fn mode_buttons(app: &App, view: String) -> Vec<(String, HitAction)> {
             HitAction::CoverMode,
         ),
         (
-            format!("g:{}", app.config.glyph_palette.label()),
+            if app.hd_fallback().is_some() {
+                format!(
+                    "g:hd>{}",
+                    app.graphics
+                        .caps()
+                        .effective(app.requested_palette())
+                        .label()
+                )
+            } else {
+                format!("g:{}", app.config.glyph_palette.label())
+            },
             HitAction::GlyphMode,
         ),
         (

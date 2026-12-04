@@ -127,7 +127,7 @@ pub struct LocalState {
     external_tracks: HashMap<TrackId, TrackMeta>,
     scan_ids: HashSet<TrackId>,
     recent_downloads: HashSet<TrackId>,
-    generation: u64,
+    pub(super) generation: u64,
     pub(super) cache_path: Option<PathBuf>,
     pub(super) download_dir: Option<PathBuf>,
 }

@@ -56,6 +56,12 @@ enum ConfigTestTarget {
     File(PathBuf),
 }
 
+struct LibraryStartup {
+    library: StartupLibrary,
+    presets: Vec<(String, PathBuf)>,
+    explicit_paths: bool,
+}
+
 pub struct App {
     pub config: AppConfig,
     saved_config: AppConfig,
@@ -68,6 +74,8 @@ pub struct App {
     pub art_req_tx: Sender<ArtRequest>,
     pub art_res_rx: Receiver<ArtLoaded>,
     pub loaded_art_track: Option<TrackId>,
+    art_track: Option<TrackId>,
+    terminal_compatibility: bool,
 
     pub lyrics: LyricsState,
     pub lyrics_req_tx: Sender<LyricsRequest>,
@@ -82,6 +90,7 @@ pub struct App {
     pub scanning: bool,
     pub scanned_count: usize,
     pub roots: Vec<PathBuf>,
+    library_startup: Receiver<LibraryStartup>,
 
     pub tracks_by_id: HashMap<TrackId, TrackMeta>,
     pub all_tracks: Vec<TrackMeta>,
@@ -133,43 +142,72 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cli_paths: Vec<PathBuf>) -> Result<Self, String> {
+    pub fn new(cli_paths: Vec<PathBuf>, terminal_compatibility: bool) -> Result<Self, String> {
         let (config, config_error) = load_config();
-        let startup = resolve_startup_library(&cli_paths, &config);
-        let (roots, persist_roots, show_folder_picker, startup_status) = match startup {
-            StartupLibrary::Ready { roots, origin } => {
-                (roots, origin != LibraryOrigin::Saved, false, None)
-            }
-            StartupLibrary::SingleFile(path) => (vec![path], false, false, None),
-            StartupLibrary::NeedsPicker(message) => (Vec::new(), false, true, message),
-        };
+        let (startup_tx, library_startup) = crossbeam_channel::bounded(1);
+        let startup_config = config.clone();
+        std::thread::Builder::new()
+            .name("library-startup".into())
+            .spawn(move || {
+                let mut library = resolve_startup_library(&cli_paths, &startup_config);
+                if let StartupLibrary::Ready { roots, .. } = &mut library {
+                    *roots = deduplicate_roots(std::mem::take(roots));
+                }
+                let _ = startup_tx.send(LibraryStartup {
+                    library,
+                    presets: suggested_music_folders(),
+                    explicit_paths: !cli_paths.is_empty(),
+                });
+            })
+            .map_err(|error| format!("Не удалось проверить папки: {error}"))?;
         let (audio, analysis_cons, out_rate) = AudioEngine::start(
             config.volume,
             config.audio_device.clone(),
             config.output_mode,
         )?;
         let mut app = Self::with_audio(config, audio, AudioAnalyzer::new(analysis_cons, out_rate));
+        app.terminal_compatibility = terminal_compatibility;
+        app.library_startup = library_startup;
         app.ytm.capabilities.checking = app
             .stream_req_tx
             .try_send(StreamRequest::YtProbeHelper)
             .is_ok();
-        app.folder_presets = suggested_music_folders();
-        app.show_folder_picker =
-            show_folder_picker && (app.active_tab == SourceTab::Local || !cli_paths.is_empty());
         app.config_save_error = config_error;
-        if let Some(message) = startup_status {
-            app.set_status(message);
-        }
-        app.roots = deduplicate_roots(roots);
         app.local.download_dir = Some(crate::config::app_data_dir().join("downloads"));
         app.local.cache_path = Some(library_cache_path());
-        app.start_library_scan();
         app.restore_ytm_account();
         app.initialize_active_tab();
-        if persist_roots {
-            app.persist_library_roots();
-        }
         Ok(app)
+    }
+
+    fn finish_library_startup(&mut self, startup: LibraryStartup) {
+        self.folder_presets = startup.presets;
+        // A folder selected while discovery was running takes priority.
+        if self.local.generation != 0 {
+            return;
+        }
+        let persist = match startup.library {
+            StartupLibrary::Ready { roots, origin } => {
+                self.roots = roots;
+                origin != LibraryOrigin::Saved
+            }
+            StartupLibrary::SingleFile(path) => {
+                self.roots = vec![path];
+                false
+            }
+            StartupLibrary::NeedsPicker(message) => {
+                self.show_folder_picker |=
+                    self.active_tab == SourceTab::Local || startup.explicit_paths;
+                if let Some(message) = message {
+                    self.set_status(message);
+                }
+                false
+            }
+        };
+        self.start_library_scan();
+        if persist {
+            self.persist_library_roots();
+        }
     }
 
     fn with_audio(config: AppConfig, audio: AudioEngine, analyzer: AudioAnalyzer) -> Self {
@@ -198,6 +236,8 @@ impl App {
             art_req_tx,
             art_res_rx,
             loaded_art_track: None,
+            art_track: None,
+            terminal_compatibility: false,
             lyrics: LyricsState::Idle,
             lyrics_req_tx,
             lyrics_res_rx,
@@ -208,6 +248,7 @@ impl App {
             scanning: false,
             scanned_count: 0,
             roots: Vec::new(),
+            library_startup: crossbeam_channel::never(),
             tracks_by_id: HashMap::new(),
             all_tracks: Vec::new(),
             visible_ids: Vec::new(),
@@ -320,6 +361,9 @@ impl App {
     }
 
     pub fn tick(&mut self, dt_secs: f32) {
+        if let Ok(startup) = self.library_startup.try_recv() {
+            self.finish_library_startup(startup);
+        }
         self.handle_ytm_account();
         self.snapshot = self.audio.snapshot();
         while let Ok(response) = self.catalog_rx.try_recv() {
@@ -475,29 +519,33 @@ impl App {
         self.cover
             .update(dt_secs, is_playing, self.config.cover_mode);
 
-        // Request artwork whenever active track changes
-        if let Some(tid) = self.snapshot.track_id
+        if self.art_track != self.snapshot.track_id {
+            self.art_track = self.snapshot.track_id;
+            self.loaded_art_track = None;
+            self.graphics.invalidate();
+            self.cover.set_texture(
+                Arc::new(CoverTexture::procedural(self.art_track.unwrap_or(42))),
+                false,
+            );
+        }
+        if let Some(tid) = self.art_track
             && self.loaded_art_track != Some(tid)
+            && let Some(meta) = self.current_track()
+            && self
+                .art_req_tx
+                .try_send(ArtRequest {
+                    track_id: tid,
+                    source: meta.source.clone(),
+                })
+                .is_ok()
         {
             self.loaded_art_track = Some(tid);
-            if let Some(meta) = self.current_track().cloned() {
-                let _ = self.art_req_tx.try_send(ArtRequest {
-                    track_id: tid,
-                    source: meta.source,
-                });
-            } else {
-                self.cover.set_texture(
-                    Arc::new(CoverTexture::procedural(tid)),
-                    self.config.transition_particles,
-                );
-            }
         }
 
         // Apply loaded artwork if it matches the currently playing track
         while let Ok(loaded) = self.art_res_rx.try_recv() {
-            if self.snapshot.track_id == Some(loaded.track_id)
-                || self.loaded_art_track == Some(loaded.track_id)
-            {
+            if self.art_track == Some(loaded.track_id) {
+                self.graphics.invalidate();
                 self.cover
                     .set_texture(loaded.texture, self.config.transition_particles);
             }
@@ -607,6 +655,7 @@ impl App {
 
     pub fn cycle_cover_mode(&mut self) {
         self.hitboxes.invalidate();
+        self.graphics.invalidate();
         self.config.cover_mode = self.config.cover_mode.next();
         self.persist_config();
     }
@@ -616,6 +665,43 @@ impl App {
         self.config.glyph_palette = self.config.glyph_palette.next();
         self.graphics.invalidate();
         self.persist_config();
+    }
+
+    pub fn compatibility_mode(&self) -> bool {
+        self.terminal_compatibility || self.config.compatibility_mode
+    }
+
+    pub fn requested_palette(&self) -> crate::core::types::GlyphPalette {
+        if self.compatibility_mode() {
+            crate::core::types::GlyphPalette::Ascii
+        } else {
+            self.config.glyph_palette
+        }
+    }
+
+    pub fn icon_set(&self) -> crate::core::types::IconSet {
+        if self.compatibility_mode() {
+            crate::core::types::IconSet::Ascii
+        } else {
+            self.config.icon_set
+        }
+    }
+
+    pub fn hd_fallback(&self) -> Option<String> {
+        use crate::core::types::GlyphPalette;
+        if self.config.glyph_palette != GlyphPalette::Pixel {
+            return None;
+        }
+        if self.compatibility_mode() {
+            Some("HD > ASCII: режим совместимости".into())
+        } else if self.graphics.caps().effective(GlyphPalette::Pixel) == GlyphPalette::HalfBlock {
+            Some(format!(
+                "HD > Pixel: {}",
+                self.graphics.caps().unavailable_reason()
+            ))
+        } else {
+            None
+        }
     }
 
     pub fn toggle_zen_hands(&mut self) {

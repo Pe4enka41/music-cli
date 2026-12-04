@@ -331,7 +331,16 @@ fn rows(app: &App) -> Vec<Row> {
             },
         ),
     ]);
-    rows.push(Row::info("graphics", app.graphics.caps().description()));
+    rows.push(Row::info(
+        "graphics",
+        app.hd_fallback().unwrap_or_else(|| {
+            if app.compatibility_mode() {
+                "Графика · режим совместимости (ASCII)".to_owned()
+            } else {
+                app.graphics.caps().description()
+            }
+        }),
+    ));
     rows
 }
 

@@ -4,6 +4,8 @@
 
 ![music-cli demo](assets/demo.gif)
 
+[Как настроить внешний вид как на видео](docs/APPEARANCE.md)
+
 ## Установка одной командой
 
 ### Linux (x86_64)
@@ -11,6 +13,8 @@
 ```sh
 curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.sh | sh
 ```
+
+Проверь `command -v music` в своей оболочке. Если имя занято другой программой, алиасом или функцией, передай установщику `sh -s -- --name music-cli` вместо `sh`. Алиасы и функции интерактивной оболочки могут быть недоступны дочернему `sh`.
 
 ### Arch Linux (x86_64, pacman) (починил многое https://github.com/Namilsk)
 
@@ -32,6 +36,15 @@ irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex"
 ```
 
+Если `music` уже занят, установщик предложит `music-cli`. Для явного выбора имени скачай скрипт и запусти его с параметром `-CommandName`.
+
+```powershell
+irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 -OutFile install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CommandName music-cli
+```
+
+Для обновления закрой плеер и запусти тот же установщик с тем же именем. Установщики скачивают готовый бинарник, проверяют SHA-256 по `SHA256SUMS`, когда файл есть в релизе, и проверяют запуск. Если команда ещё не видна, используй полный путь из вывода установщика. На Windows открой новое окно терминала для обновления PATH. На Linux выполни в своей оболочке `export PATH="$HOME/.local/bin:$PATH"; hash -r` для bash/zsh.
+
 После установки открывай любой терминал и пиши:
 
 ```sh
@@ -44,7 +57,19 @@ music
 - `F4` «плейлисты» открывает папки со всеми их треками. Раскладывай музыку по папкам в файловом менеджере.
 - `F5` или «Играть папку» запускает открытую папку вместе с подпапками. `Backspace`, `..` и клик по пути ведут назад. Файлы `.m3u` и `.m3u8` открываются в режиме чтения.
 
+### Кэш и удаление
+
+- `music --cache-info` показывает пути и размеры данных, настроек, кэшей и скачанных треков.
+- `music --clear-cache` очищает индекс библиотеки и кэш текстов песен. Закрой другие экземпляры плеера перед очисткой, иначе они могут снова записать кэш.
+- Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`. Для команды с другим именем добавь `-CommandName music-cli`.
+- Linux: `sh install.sh --uninstall`. Для команды с другим именем добавь `--name music-cli`.
+- Arch: `sudo pacman -Rns music-cli` удаляет пакет.
+
+При удалении через установщик настройки, кэш и сохранённая сессия сохраняются. Чтобы удалить и их, добавь `-PurgeData` на Windows или `--purge-data` на Linux. Локальная библиотека и скачанные треки остаются на диске.
+
 ### Сборка из исходников на Linux
+
+Установщики используют готовые релизы. Ручная сборка и сборка через Arch PKGBUILD могут занять несколько гигабайт из-за Rust, зависимостей Cargo и каталога `target`. Для установки без сборки используй бинарник с GitHub Releases или готовый пакет Arch.
 
 Нужны `rust` (`cargo`), `pkg-config` и заголовочные файлы ALSA:
 - Debian / Ubuntu: `sudo apt install libasound2-dev pkg-config`

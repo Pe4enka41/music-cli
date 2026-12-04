@@ -23,6 +23,7 @@ pub struct AppConfig {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub icon_set: IconSet,
+    pub compatibility_mode: bool,
     pub sort_field: SortField,
     pub sort_dir: SortDir,
     pub cover_mode: CoverMode,
@@ -76,6 +77,7 @@ impl<'de> Deserialize<'de> for AppConfig {
             shuffle,
             repeat,
             icon_set,
+            compatibility_mode,
             sort_field,
             sort_dir,
             cover_mode,
@@ -117,6 +119,7 @@ impl Default for AppConfig {
             shuffle: false,
             repeat: RepeatMode::Off,
             icon_set: IconSet::default(),
+            compatibility_mode: false,
             sort_field: SortField::Artist,
             sort_dir: SortDir::Asc,
             cover_mode: CoverMode::Disc,
@@ -186,6 +189,10 @@ fn config_path() -> &'static Path {
 
 pub fn library_cache_path() -> PathBuf {
     app_data_dir().join("library_cache.json")
+}
+
+pub fn lyrics_cache_dir() -> PathBuf {
+    app_data_dir().join("lyrics_cache")
 }
 
 pub fn load_config() -> (AppConfig, Option<String>) {
@@ -271,6 +278,7 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         shuffle,
         repeat,
         icon_set,
+        compatibility_mode,
         sort_field,
         sort_dir,
         cover_mode,
