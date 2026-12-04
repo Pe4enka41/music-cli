@@ -222,14 +222,13 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                 )
             })
             .unwrap_or_else(|| {
-                #[cfg(windows)]
-                {
-                    "WASAPI".to_string()
+                match std::env::consts::OS {
+                    "windows" => "WASAPI",
+                    "linux" => "ALSA",
+                    "macos" => "CoreAudio",
+                    _ => "CPAL",
                 }
-                #[cfg(not(windows))]
-                {
-                    "ALSA".to_string()
-                }
+                .to_string()
             });
         let key = Style::default().fg(Color::Rgb(190, 198, 212));
         let dim = Style::default().fg(Color::Rgb(100, 108, 122));
@@ -296,8 +295,12 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  d / b / i         скачать с youtube / ★ радио / установить yt-dlp"),
         #[cfg(windows)]
         Line::from("  o                 настройки (выбор ЦАП / WASAPI Shared & Exclusive)"),
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         Line::from("  o                 настройки (выбор ЦАП / ALSA & PipeWire)"),
+        #[cfg(target_os = "macos")]
+        Line::from("  o                 настройки (выбор ЦАП / CoreAudio)"),
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        Line::from("  o                 настройки (выбор аудиоустройства)"),
         Line::from("  ? / , / esc       закрыть справку"),
         Line::from("  q                 выход"),
         Line::from(""),

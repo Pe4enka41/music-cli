@@ -428,28 +428,55 @@ fn read_pipe(pipe: &mut Pipe, buffer: &mut [u8]) -> io::Result<usize> {
 
 #[cfg(unix)]
 fn connect_pipe() -> io::Result<Pipe> {
-    use std::path::PathBuf;
-
-    let dirs = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .chain([PathBuf::from("/tmp")]);
-    for dir in dirs {
-        for index in 0..10 {
-            if let Ok(pipe) = Pipe::connect(dir.join(format!("discord-ipc-{index}"))) {
-                pipe.set_nonblocking(true)?;
-                return Ok(pipe);
-            }
+    for path in unix_socket_paths(|key| std::env::var_os(key)) {
+        if let Ok(pipe) = Pipe::connect(path) {
+            pipe.set_nonblocking(true)?;
+            return Ok(pipe);
         }
     }
     Err(io::ErrorKind::NotFound.into())
 }
 
+#[cfg(any(unix, test))]
+fn unix_socket_paths(
+    env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> impl Iterator<Item = std::path::PathBuf> {
+    use std::path::PathBuf;
+
+    ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+        .into_iter()
+        .filter_map(env)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .chain([PathBuf::from("/tmp")])
+        .flat_map(|dir| (0..10).map(move |index| dir.join(format!("discord-ipc-{index}"))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unix_discord_sockets_use_absolute_runtime_and_tmp_dirs() {
+        use std::path::Path;
+
+        let base = std::env::current_dir().unwrap();
+        let runtime = base.join("runtime");
+        let tmp = base.join("var/folders/discord/T");
+        let paths: Vec<_> = unix_socket_paths(|key| match key {
+            "XDG_RUNTIME_DIR" => Some(runtime.clone().into_os_string()),
+            "TMPDIR" => Some(tmp.clone().into_os_string()),
+            "TMP" => Some("relative".into()),
+            "TEMP" => Some("".into()),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(paths.len(), 30);
+        assert_eq!(paths[0], runtime.join("discord-ipc-0"));
+        assert_eq!(paths[10], tmp.join("discord-ipc-0"));
+        assert_eq!(paths[19], tmp.join("discord-ipc-9"));
+        assert_eq!(paths[29], Path::new("/tmp").join("discord-ipc-9"));
+    }
 
     #[test]
     fn frames_survive_partial_and_combined_reads_and_reject_oversized_lengths() {

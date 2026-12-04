@@ -369,22 +369,30 @@ fn rows(app: &App) -> Vec<Row> {
         "mpris",
         "В Linux медиаклавиши назначаются в системе (MPRIS)",
     ));
-    #[cfg(not(windows))]
-    let hotkey_label = "Глобальные комбинации (Windows)";
-    #[cfg(windows)]
-    let hotkey_label = "Глобальные комбинации";
-    rows.push(Row::action(
-        SettingsAction::GlobalHotkeys,
-        format!(
-            "{hotkey_label} · {}",
-            enabled_label(app.config.global_hotkeys_enabled)
-        ),
-    ));
-    for action in HotkeyAction::ALL {
-        rows.push(Row::action(
-            SettingsAction::Hotkey(action),
-            format!("{} · {}", action.label(), action.field(&app.config)),
+    if cfg!(target_os = "macos") {
+        rows.push(Row::info(
+            "terminal_media_keys",
+            "Медиаклавиши доступны в терминалах, которые передают их плееру",
         ));
+    } else {
+        let hotkey_label = if cfg!(windows) {
+            "Глобальные комбинации"
+        } else {
+            "Глобальные комбинации (Windows)"
+        };
+        rows.push(Row::action(
+            SettingsAction::GlobalHotkeys,
+            format!(
+                "{hotkey_label} · {}",
+                enabled_label(app.config.global_hotkeys_enabled)
+            ),
+        ));
+        for action in HotkeyAction::ALL {
+            rows.push(Row::action(
+                SettingsAction::Hotkey(action),
+                format!("{} · {}", action.label(), action.field(&app.config)),
+            ));
+        }
     }
     #[cfg(windows)]
     {
@@ -716,6 +724,26 @@ mod tests {
             .unwrap()
             .rect
             .as_position()
+    }
+
+    #[test]
+    fn background_settings_match_platform_media_controls() {
+        let (app, _commands, _events) = App::for_test(AppConfig::default());
+        let rows = rows(&app);
+        assert_eq!(
+            rows.iter()
+                .any(|row| row.id == RowId::Info("terminal_media_keys")),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            rows.iter()
+                .any(|row| row.action_id() == Some(&SettingsAction::GlobalHotkeys)),
+            !cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            rows.iter().any(|row| row.id == RowId::Info("mpris")),
+            cfg!(target_os = "linux")
+        );
     }
 
     #[test]

@@ -12,12 +12,15 @@ const CHECKSUMS: &str = "SHA2-256SUMS";
 
 #[cfg(windows)]
 const ASSET: &str = "yt-dlp.exe";
+#[cfg(target_os = "macos")]
+const ASSET: &str = "yt-dlp_macos";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const ASSET: &str = "yt-dlp_linux_aarch64";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const ASSET: &str = "yt-dlp_linux";
 #[cfg(not(any(
     windows,
+    target_os = "macos",
     all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -133,7 +136,7 @@ mod tests {
         let target = dir.path();
         fs::write(&target, b"existing").unwrap();
         let release = "2026.11.23";
-        let asset = "yt-dlp.exe";
+        let asset = "yt-dlp_macos";
         let checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let manifest_url = format!("{DOWNLOADS}/{release}/{CHECKSUMS}");
         let binary_url = format!("{DOWNLOADS}/{release}/{asset}");
