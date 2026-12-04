@@ -133,6 +133,7 @@ pub struct App {
     pub stream_now_playing: Option<TrackMeta>,
 
     pub status_msg: Option<(String, Instant)>,
+    pub audio_output_error: Option<String>,
     pub hitboxes: HitboxRegistry,
     pub should_quit: bool,
 
@@ -283,6 +284,7 @@ impl App {
             radio_loaded_once: false,
             stream_now_playing: None,
             status_msg: None,
+            audio_output_error: None,
             hitboxes: HitboxRegistry::default(),
             should_quit: false,
             next_req_id: 1,
@@ -512,6 +514,21 @@ impl App {
                 } => {
                     self.finish_device_switch(request_id, active, analysis, Some(message));
                 }
+                AudioEvent::OutputRecovered {
+                    format,
+                    analysis,
+                    reason,
+                } => {
+                    self.audio_output_error = None;
+                    self.analyzer = AudioAnalyzer::new(analysis, format.sample_rate);
+                    self.snapshot.output_format = Some(format.clone());
+                    self.set_status(format!(
+                        "{reason} · системный выход: {} ({:?})",
+                        format.device_name, format.mode
+                    ));
+                    self.refresh_prime_after_output_change();
+                }
+                AudioEvent::OutputUnavailable(reason) => self.show_output_unavailable(&reason),
             }
         }
 
@@ -1143,9 +1160,16 @@ impl App {
             self.analyzer = AudioAnalyzer::new(analysis, format.sample_rate);
         }
         self.snapshot.output_format = format.clone();
+        if format.is_some() {
+            self.audio_output_error = None;
+        }
 
         if let Some(message) = failure {
-            self.set_status(format!("Ошибка смены аудиовыхода: {message}"));
+            if format.is_none() {
+                self.show_output_unavailable(&message);
+            } else {
+                self.set_status(format!("Ошибка смены аудиовыхода: {message}"));
+            }
         } else if let Some(format) = format {
             // None continues to follow the system default on the next launch.
             self.config.audio_device = pending.device.map(|_| format.device_name.clone());
@@ -1157,6 +1181,13 @@ impl App {
             ));
             self.refresh_prime_after_output_change();
         }
+    }
+
+    fn show_output_unavailable(&mut self, reason: &str) {
+        self.snapshot.output_format = None;
+        self.audio_output_error = Some(redact(&format!(
+            "Нет аудиовыхода. Подключи устройство и выбери выход в O · {reason}"
+        )));
     }
 
     pub fn move_active_list(&mut self, delta: isize) {

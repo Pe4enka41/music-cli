@@ -1,17 +1,43 @@
 use crate::app::App;
 use crate::app::local::LocalView;
-use crate::core::types::{PlayerView, SourceTab};
+use crate::core::types::{PlayerView, SourceTab, TransportState};
 use crate::core::ytm::model::BrowseTarget;
 use crate::ui::hitboxes::HitAction;
 use crate::ui::keymap::{command_key, is_quit_shortcut};
 use crate::ui::settings::{self, SettingsAction};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MediaKeyCode, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use ratatui::layout::Position;
 
 pub fn handle_event(app: &mut App, evt: Event) {
     match evt {
+        Event::Key(KeyEvent {
+            code: KeyCode::Media(code),
+            kind: KeyEventKind::Press,
+            ..
+        }) => match code {
+            MediaKeyCode::PlayPause => app.toggle_pause(),
+            MediaKeyCode::Play
+                if matches!(
+                    app.snapshot.state,
+                    TransportState::Paused | TransportState::Stopped
+                ) =>
+            {
+                app.toggle_pause()
+            }
+            MediaKeyCode::Pause if app.snapshot.state == TransportState::Playing => {
+                app.toggle_pause()
+            }
+            MediaKeyCode::TrackNext => app.next_track(),
+            MediaKeyCode::TrackPrevious => app.prev_track(),
+            _ => {}
+        },
+        Event::Key(KeyEvent {
+            code: KeyCode::Media(_),
+            ..
+        }) => {}
         Event::Key(key) if key.kind != KeyEventKind::Release => handle_key(app, key),
         Event::Resize(..) => {
             app.hitboxes.invalidate();
@@ -441,6 +467,47 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         handle_event(app, Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn media_keys_use_transport_even_with_a_focused_form() {
+        use crate::core::queue::QueueSource;
+        use crate::core::types::AudioCommand;
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        app.show_folder_picker = true;
+        app.snapshot.state = TransportState::Playing;
+        press(&mut app, KeyCode::Media(MediaKeyCode::Play));
+        let toggle = KeyCode::Media(MediaKeyCode::PlayPause);
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            handle_event(
+                &mut app,
+                Event::Key(KeyEvent::new_with_kind(toggle, KeyModifiers::NONE, kind)),
+            );
+        }
+        assert!(audio.try_recv().is_err());
+        press(&mut app, toggle);
+        assert!(matches!(
+            audio.try_recv().unwrap(),
+            AudioCommand::SetPaused(true)
+        ));
+        app.snapshot.state = TransportState::Paused;
+        press(&mut app, KeyCode::Media(MediaKeyCode::Pause));
+        assert!(audio.try_recv().is_err());
+        press(&mut app, KeyCode::Media(MediaKeyCode::Play));
+        assert!(matches!(
+            audio.try_recv().unwrap(),
+            AudioCommand::SetPaused(false)
+        ));
+        app.queue.replace(
+            vec![(1, QueueSource::Local), (2, QueueSource::Local)],
+            0,
+            false,
+        );
+        press(&mut app, KeyCode::Media(MediaKeyCode::TrackNext));
+        assert_eq!(app.queue.position(), Some(1));
+        press(&mut app, KeyCode::Media(MediaKeyCode::TrackPrevious));
+        assert_eq!(app.queue.position(), Some(0));
+        assert!(app.show_folder_picker);
     }
 
     fn click(app: &mut App, action: HitAction) {

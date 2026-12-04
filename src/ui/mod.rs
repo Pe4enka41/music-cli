@@ -163,8 +163,9 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let status = app
-        .config_save_error
+        .audio_output_error
         .as_deref()
+        .or(app.config_save_error.as_deref())
         .or_else(|| app.status_msg.as_ref().map(|(message, _)| message.as_str()));
     let fallback = app.hd_fallback();
     let status = status.or(fallback.as_deref());

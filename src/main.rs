@@ -7,6 +7,7 @@ mod ui;
 use app::App;
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -25,6 +26,7 @@ use ui::terminal_graphics::{GraphicsProtocol, probe};
 struct TerminalSession {
     protocol: GraphicsProtocol,
     enhanced_input: bool,
+    enhanced_keyboard: bool,
 }
 
 impl Drop for TerminalSession {
@@ -35,6 +37,9 @@ impl Drop for TerminalSession {
         }
         if self.enhanced_input {
             let _ = execute!(stdout, DisableBracketedPaste, DisableMouseCapture);
+        }
+        if self.enhanced_keyboard {
+            let _ = execute!(stdout, PopKeyboardEnhancementFlags);
         }
         let _ = execute!(stdout, LeaveAlternateScreen, Show);
         let _ = disable_raw_mode();
@@ -139,7 +144,18 @@ fn run(paths: Vec<PathBuf>, compatibility: bool) -> io::Result<()> {
             EnableMouseCapture,
             EnableBracketedPaste
         )?;
-        let (caps, replay) = probe(terminal.backend_mut());
+        let (caps, replay, keyboard_enhancements) = probe(terminal.backend_mut());
+        if keyboard_enhancements {
+            let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+            match execute!(terminal.backend_mut(), PushKeyboardEnhancementFlags(flags)) {
+                Ok(()) => session.enhanced_keyboard = true,
+                Err(error) => {
+                    app.set_status(format!("Расширенный ввод терминала недоступен: {error}"))
+                }
+            }
+        }
         session.protocol = caps.protocol();
         app.graphics.set_caps(caps);
         replay

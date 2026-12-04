@@ -232,6 +232,7 @@ pub enum AudioCommand {
         device_name: Option<String>,
         mode: OutputMode,
     },
+    RecoverOutput(String),
     Stop,
     Shutdown,
 }
@@ -283,6 +284,12 @@ pub enum AudioEvent {
         analysis: Option<AnalysisConsumer>,
         message: String,
     },
+    OutputRecovered {
+        format: OutputFormatInfo,
+        analysis: AnalysisConsumer,
+        reason: String,
+    },
+    OutputUnavailable(String),
     Error {
         message: String,
         recoverable: bool,

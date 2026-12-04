@@ -2,7 +2,8 @@ use crate::core::audio::PcmBlock;
 use crate::core::queue::QueueTransition;
 use crate::core::types::{OutputFormatInfo, OutputMode};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, SampleFormat, Stream, StreamConfig};
+use cpal::{Device, ErrorKind, SampleFormat, Stream, StreamConfig};
+use crossbeam_channel::{Receiver, bounded};
 use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
@@ -143,6 +144,7 @@ pub fn list_output_devices() -> Vec<String> {
 pub struct SharedOutput {
     _stream: Stream,
     info: OutputFormatInfo,
+    errors: Receiver<cpal::Error>,
 }
 
 impl SharedOutput {
@@ -211,7 +213,12 @@ impl SharedOutput {
             was_starved: false,
         };
 
-        let err_fn = |_err| {};
+        let (error_tx, errors) = bounded(1);
+        let err_fn = move |error: cpal::Error| {
+            if requires_reopen(error.kind()) {
+                let _ = error_tx.try_send(error);
+            }
+        };
 
         let stream = match sample_format {
             SampleFormat::F32 => device
@@ -264,11 +271,42 @@ impl SharedOutput {
         Ok(Self {
             _stream: stream,
             info,
+            errors,
         })
     }
 
     pub fn info(&self) -> &OutputFormatInfo {
         &self.info
+    }
+
+    pub(super) fn take_failure(&self) -> Option<String> {
+        self.errors.try_recv().ok().map(|error| error.to_string())
+    }
+}
+
+fn requires_reopen(kind: ErrorKind) -> bool {
+    !matches!(
+        kind,
+        ErrorKind::DeviceChanged | ErrorKind::Xrun | ErrorKind::RealtimeDenied
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn advisory_stream_errors_do_not_reopen_the_output() {
+    for kind in [
+        ErrorKind::DeviceChanged,
+        ErrorKind::Xrun,
+        ErrorKind::RealtimeDenied,
+    ] {
+        assert!(!requires_reopen(kind));
+    }
+    for kind in [
+        ErrorKind::DeviceNotAvailable,
+        ErrorKind::StreamInvalidated,
+        ErrorKind::HostUnavailable,
+    ] {
+        assert!(requires_reopen(kind));
     }
 }
 
