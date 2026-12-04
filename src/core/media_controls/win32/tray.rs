@@ -125,9 +125,12 @@ impl Tray {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = TRAY_CALLBACK;
         data.hIcon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
-        for (dest, ch) in data.szTip.iter_mut().zip("music-cli".encode_utf16()) {
+        // NOTIFYICONDATAW is packed on x86. Fill an aligned array before assigning it.
+        let mut tooltip = [0; 128];
+        for (dest, ch) in tooltip.iter_mut().zip("music-cli".encode_utf16()) {
             *dest = ch;
         }
+        data.szTip = tooltip;
         self.icon_added =
             !data.hIcon.is_null() && unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 };
         if !self.icon_added {

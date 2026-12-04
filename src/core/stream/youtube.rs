@@ -588,6 +588,12 @@ fn download_with_helper(
 }
 
 fn install_yt_dlp_helper() -> StreamResult {
+    if cfg!(target_os = "android") {
+        return StreamResult::YtHelperFailed(
+            "Установи или обнови yt-dlp в Termux: python -m pip install -U 'yt-dlp[default]'"
+                .into(),
+        );
+    }
     if let Err(error) = super::youtube_install::install() {
         return StreamResult::YtHelperFailed(error.message().into());
     }

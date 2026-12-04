@@ -7,6 +7,7 @@ on:
       - 'packaging/arch/**'
       - '.github/workflows/arch-package.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -23,13 +24,26 @@ jobs:
           persist-credentials: false
       - name: Build and test package as an unprivileged user
         run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            version="${version//[-+]/.}"
+          else
+            version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          fi
+          if [[ ! "$version" =~ ^[0-9][0-9a-zA-Z._]*$ ]]; then
+            echo '::error::Invalid Arch package version'
+            exit 1
+          fi
           useradd --create-home builder
           install -d -o builder -g builder /tmp/music-cli-arch
           install -m 644 packaging/arch/PKGBUILD /tmp/music-cli-arch/PKGBUILD
-          runuser -u builder -- bash -c '
-            cd /tmp/music-cli-arch
-            makepkg --noconfirm
-          '
+          archive=/tmp/music-cli-arch/music-cli-source.tar.gz
+          git -c safe.directory="$GITHUB_WORKSPACE" archive \
+            --format=tar.gz --prefix=music-cli-source/ --output="$archive" HEAD
+          checksum="$(sha256sum "$archive" | cut -d ' ' -f 1)"
+          cd /tmp/music-cli-arch
+          runuser -u builder -- env MUSIC_CLI_ARCH_VERSION="$version" \
+            MUSIC_CLI_ARCH_SHA256="$checksum" makepkg --noconfirm
       - name: Verify package installation
         run: |
           pacman -U --noconfirm /tmp/music-cli-arch/*.pkg.tar.zst

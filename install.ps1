@@ -168,23 +168,25 @@ $explicitName = $PSBoundParameters.ContainsKey("CommandName")
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing
         $tag = $release.tag_name
         if (!$tag -or $tag -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') { throw "Invalid release tag." }
-        $asset = $release.assets | Where-Object Name -EQ "music.exe" | Select-Object -First 1
-        if (!$asset) { throw "No prebuilt Windows binary in $tag. A manual source build needs Rust and MSVC and may use several GB." }
-        $candidate = Join-Path $stage "music.exe"
+        $assetName = if ([Environment]::Is64BitOperatingSystem) { "music.exe" } else { "music-windows-x86.exe" }
+        $asset = $release.assets | Where-Object Name -EQ $assetName | Select-Object -First 1
+        if (!$asset) { throw "No $assetName in $tag. A manual source build needs Rust and MSVC and may use several GB." }
+        $candidate = Join-Path $stage $assetName
         $baseUrl = "https://github.com/$repo/releases/download/$tag"
-        Invoke-WebRequest -Uri "$baseUrl/music.exe" -OutFile $candidate -UseBasicParsing
+        Invoke-WebRequest -Uri "$baseUrl/$assetName" -OutFile $candidate -UseBasicParsing
         $actual = Get-MusicHash $candidate
         if ($release.assets | Where-Object Name -EQ "SHA256SUMS") {
             $sums = Join-Path $stage "SHA256SUMS"
             Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS" -OutFile $sums -UseBasicParsing
+            $checksumPattern = '^([a-fA-F0-9]{64})\s+\*?(?:\./)?' + [regex]::Escape($assetName) + '\s*$'
             $expected = @(Get-Content -LiteralPath $sums | ForEach-Object {
-                if ($_ -match '^([a-fA-F0-9]{64})\s+\*?(?:\./)?music\.exe\s*$') { $Matches[1] }
+                if ($_ -match $checksumPattern) { $Matches[1] }
             })
             if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
-                throw "SHA-256 mismatch or missing/duplicate checksum for music.exe."
+                throw "SHA-256 mismatch or missing/duplicate checksum for $assetName."
             }
         } elseif ($asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
-            if ($Matches[1] -ne $actual) { throw "SHA-256 mismatch for music.exe." }
+            if ($Matches[1] -ne $actual) { throw "SHA-256 mismatch for $assetName." }
         } else {
             Write-Warning "$tag has no SHA256SUMS asset or SHA-256 metadata."
         }

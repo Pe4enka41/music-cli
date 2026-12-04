@@ -10,8 +10,10 @@ const LATEST: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest
 const DOWNLOADS: &str = "https://github.com/yt-dlp/yt-dlp/releases/download";
 const CHECKSUMS: &str = "SHA2-256SUMS";
 
-#[cfg(windows)]
+#[cfg(all(windows, not(target_arch = "x86")))]
 const ASSET: &str = "yt-dlp.exe";
+#[cfg(all(windows, target_arch = "x86"))]
+const ASSET: &str = "yt-dlp_x86.exe";
 #[cfg(target_os = "macos")]
 const ASSET: &str = "yt-dlp_macos";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

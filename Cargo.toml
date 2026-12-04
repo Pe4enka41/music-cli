@@ -6,7 +6,6 @@ description = "Hi-Res terminal audio player with ASCII art animations, FFT visua
 
 [dependencies]
 # Audio output & decoding
-cpal = { version = "=0.18.2", default-features = false }
 symphonia = { version = "=0.6.1", default-features = false, features = [
     "flac",
     "wav",
@@ -53,6 +52,12 @@ unicode-segmentation = "=1.13.3"
 unicode-width = "=0.2.2"
 csv = "=1.4.0"
 ogg = "=0.9.2"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = { version = "=0.18.2", default-features = false }
+
+[target.'cfg(all(target_os = "android", not(target_has_atomic = "64")))'.dependencies]
+portable-atomic = "=1.15.0"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = '=0.61.2', features = ['Win32_Foundation', 'Win32_System_Console', 'Win32_System_Threading', 'Win32_System_JobObjects', 'Win32_Security', 'Win32_Security_Cryptography', 'Win32_System_Memory', 'Win32_System_LibraryLoader', 'Win32_Graphics_Gdi', 'Win32_UI_Input_KeyboardAndMouse', 'Win32_UI_Shell', 'Win32_UI_WindowsAndMessaging'] }

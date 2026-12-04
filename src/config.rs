@@ -1,4 +1,5 @@
 use crate::app::local::LocalView;
+use crate::core::AtomicU64;
 use crate::core::audio::eq::EqSettings;
 use crate::core::library::{
     AudioProbe, dir_contains_audio, is_supported_audio, real_directory, regular_file,
@@ -14,7 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppConfig {

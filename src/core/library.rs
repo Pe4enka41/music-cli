@@ -172,7 +172,7 @@ fn probe_audio(dir: &Path, mut budget: usize, cancelled: impl Fn() -> bool) -> A
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU64;
+    use crate::core::AtomicU64;
 
     pub(crate) struct TestLibrary(pub PathBuf);
 

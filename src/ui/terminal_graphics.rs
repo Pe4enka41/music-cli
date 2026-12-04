@@ -1,6 +1,7 @@
 #[path = "terminal_probe.rs"]
 mod probe;
 
+use crate::core::AtomicU64;
 use crate::core::art::CoverTexture;
 use crate::core::types::{CoverMode, GlyphPalette, PlayerView, SourceTab};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -11,7 +12,7 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::io::{self, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub use probe::probe;

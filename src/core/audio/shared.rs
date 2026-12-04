@@ -1,14 +1,24 @@
+use crate::core::AtomicU64;
 use crate::core::audio::PcmBlock;
 use crate::core::audio::eq::OutputDsp;
 use crate::core::queue::QueueTransition;
+#[cfg(not(target_os = "android"))]
 use crate::core::types::{OutputFormatInfo, OutputMode};
+#[cfg(not(target_os = "android"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_os = "android"))]
 use cpal::{Device, ErrorKind, SampleFormat, Stream, StreamConfig};
+#[cfg(not(target_os = "android"))]
 use crossbeam_channel::{Receiver, bounded};
 use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+#[cfg(target_os = "android")]
+mod termux;
+#[cfg(target_os = "android")]
+pub use termux::{SharedOutput, list_output_devices};
 
 const CONSUMED: u64 = 1 << 63;
 
@@ -135,6 +145,7 @@ impl OutputSharedState {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn list_output_devices() -> Vec<String> {
     let host = cpal::default_host();
     let Ok(devs) = host.output_devices() else {
@@ -144,12 +155,14 @@ pub fn list_output_devices() -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct SharedOutput {
     _stream: Stream,
     info: OutputFormatInfo,
     errors: Receiver<cpal::Error>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl SharedOutput {
     pub fn open_by_name(
         name: Option<&str>,
@@ -286,6 +299,7 @@ impl SharedOutput {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn requires_reopen(kind: ErrorKind) -> bool {
     !matches!(
         kind,
@@ -293,7 +307,7 @@ fn requires_reopen(kind: ErrorKind) -> bool {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 #[test]
 fn advisory_stream_errors_do_not_reopen_the_output() {
     for kind in [
@@ -420,6 +434,7 @@ impl CallbackState {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn fill_f64(&mut self, data: &mut [f64]) {
         let ch = self.channels.max(1);
         for frame in data.chunks_mut(ch) {
@@ -436,6 +451,7 @@ impl CallbackState {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn fill_i32(&mut self, data: &mut [i32]) {
         let ch = self.channels.max(1);
         let scale = i32::MAX as f64;
@@ -456,6 +472,7 @@ impl CallbackState {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn fill_i16(&mut self, data: &mut [i16]) {
         let ch = self.channels.max(1);
         for frame in data.chunks_mut(ch) {
@@ -474,6 +491,7 @@ impl CallbackState {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn fill_u16(&mut self, data: &mut [u16]) {
         let ch = self.channels.max(1);
         for frame in data.chunks_mut(ch) {

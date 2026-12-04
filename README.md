@@ -1,27 +1,44 @@
 # music-cli
 
-Быстрый портативный Hi-Res аудиоплеер для терминала (Windows, Linux и macOS) на Rust (`ratatui` + `symphonia` + `cpal` / `wasapi` + `rustfft`).
+Быстрый портативный Hi-Res аудиоплеер для терминала на Rust (`ratatui`, `symphonia`, `cpal`, `rustfft`). Есть отдельное приложение для Android.
+
+## Официальные сборки
+
+| Платформа | Что выбрать | Файл в релизе |
+|---|---|---|
+| Windows x64 | [PowerShell](#windows-powershell) | `music.exe` |
+| Windows x86 (32 бита) | [Тот же установщик PowerShell](#windows-powershell) | `music-windows-x86.exe` |
+| Arch Linux, Manjaro, EndeavourOS (x86_64) | [Готовый пакет, `pacman -U`](#arch-linux-manjaro-и-endeavouros-x86_64) | `music-cli-<версия>-1-x86_64.pkg.tar.zst` |
+| Ubuntu, Debian, Fedora и другие Linux (x86_64) | [`install.sh`](#ubuntu-debian-fedora-и-другие-linux-x86_64) | `music-linux-x86_64` |
+| Linux ARM64 и другие архитектуры | [Сборка из исходников](#сборка-из-исходников-на-linux) | Исходники |
+| macOS Apple Silicon и Intel | [`install.sh`](#macos-apple-silicon-и-intel) | `music-macos-arm64`, `music-macos-x86_64` |
+| Android 8.0+ | [Нативное приложение](#android) | `music-cli-android.apk` |
+| Termux | [Сборка терминальной версии](docs/TERMUX.md) | `scripts/build-termux.sh` в исходниках |
+
+[Файлы релиза и контрольные суммы][releases]
+
+[releases]: https://github.com/noobsera13-hash/music-cli/releases
 
 ![music-cli demo](assets/demo.gif)
 
 [Как настроить внешний вид как на видео](docs/APPEARANCE.md)
 
-## Установка одной командой
+## Установка
 
-### Linux (x86_64)
+### Ubuntu, Debian, Fedora и другие Linux (x86_64)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.sh | sh
 ```
 
-Проверь `command -v music` в своей оболочке. Если имя занято другой программой, алиасом или функцией, передай установщику `sh -s -- --name music-cli` вместо `sh`. Алиасы и функции интерактивной оболочки могут быть недоступны дочернему `sh`.
+Скрипт скачивает готовый `music-linux-x86_64` и проверяет его по `SHA256SUMS`, если файл есть в релизе. Для запуска нужны совместимая glibc и ALSA (`libasound2` или `libasound2t64` в Debian/Ubuntu, `alsa-lib` в Fedora). Если команда `music` занята, передай `sh -s -- --name music-cli` вместо `sh`. Проверь имя командой `command -v music` в своей оболочке, где видны её алиасы и функции.
 
-### Arch Linux (x86_64, pacman) (починил многое https://github.com/Namilsk)
+### Arch Linux, Manjaro и EndeavourOS (x86_64)
 
-Скачай пакет `music-cli-0.3.1-1-x86_64.pkg.tar.zst` и установи его через `pacman`. [Пакет из релиза v0.3.1](https://github.com/noobsera13-hash/music-cli/releases/download/v0.3.1/music-cli-0.3.1-1-x86_64.pkg.tar.zst)
+Скачай готовый `music-cli-<версия>-1-x86_64.pkg.tar.zst` из [GitHub Releases][releases]. Пакет собирает `arch-package.yml`. Установка через `pacman` обходится без Rust и сборки на твоём компьютере. Выполни команду в папке с одним скачанным пакетом.
 
 ```sh
-sudo pacman -U ./music-cli-0.3.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./music-cli-*-x86_64.pkg.tar.zst
 ```
 
 ### macOS (Apple Silicon и Intel)
@@ -32,13 +49,13 @@ curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/inst
 
 Установщик выбирает `music-macos-arm64` для Apple Silicon или `music-macos-x86_64` для Intel и проверяет бинарник по `SHA256SUMS`. Если в последнем релизе нет нужного бинарника, установщик скачает исходники и запустит сборку. Для неё нужны Rust и Command Line Tools от Xcode. Для своего имени команды передай `sh -s -- --name music-cli` вместо `sh`.
 
-Первую версию поддержки macOS подготовил [@obezglavlen](https://github.com/obezglavlen) в [PR #12](https://github.com/noobsera13-hash/music-cli/pull/12).
-
 ### Windows (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex
 ```
+
+Установщик выбирает `music.exe` для 64-битной Windows или `music-windows-x86.exe` для 32-битной. Для запуска может понадобиться распространяемый пакет Visual C++ той же разрядности.
 
 ### Windows (CMD / Командная строка)
 
@@ -59,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CommandName m
 
 ## Android
 
-На Android 8.0 и новее доступно отдельное приложение с локальной медиатекой, поиском в YouTube Music и фоновым воспроизведением. APK публикуется как `music-cli-android.apk` вместе с `SHA256SUMS`. [GitHub Releases](https://github.com/noobsera13-hash/music-cli/releases) · [Сборка и разрешения](android/README.md)
+На Android 8.0 и новее доступно отдельное приложение с локальной медиатекой, поиском в YouTube Music и фоновым воспроизведением. Скачай `music-cli-android.apk` и `SHA256SUMS` из [GitHub Releases][releases]. [Сборка и разрешения](android/README.md)
 
 ## Запуск в терминале
 
@@ -88,16 +105,15 @@ music
 
 ### Сборка из исходников на Linux
 
-Установщики используют готовые релизы. Ручная сборка и сборка через Arch PKGBUILD могут занять несколько гигабайт из-за Rust, зависимостей Cargo и каталога `target`. Для установки без сборки используй бинарник с GitHub Releases или готовый пакет Arch.
+Для ARM64 и других архитектур Linux собери плеер из исходников. Понадобятся актуальный Rust (`cargo`), C-компилятор, `pkg-config` и заголовки ALSA. Сборка может занять несколько гигабайт.
 
-Нужны `rust` (`cargo`), `pkg-config` и заголовочные файлы ALSA:
 - Debian / Ubuntu: `sudo apt install libasound2-dev pkg-config`
 - Fedora: `sudo dnf install alsa-lib-devel pkgconf-pkg-config`
 - Arch: `sudo pacman -S alsa-lib pkgconf`
 
 ```sh
 cargo build --release --locked
-cp target/release/term-player ~/.local/bin/music
+install -Dm755 target/release/term-player "$HOME/.local/bin/music"
 ```
 
 ### Сборка из исходников на macOS
@@ -170,3 +186,10 @@ xcode-select --install
 Поддерживаются модификаторы `Ctrl`, `Alt`, `Shift`, `Super` (`Win`) и клавиши `Space`, `Left`, `Right`, `Up`, `Down`, `A`–`Z`, `0`–`9`, `F1`–`F12`, `MediaPlayPause`, `MediaNext`, `MediaPrev`. Часть сочетаний может быть зарезервирована Windows или занята другим приложением.
 
 Перемотка доступна для локальных файлов и потоков YouTube Music, когда источник поддерживает переход по позиции. У эфира радио перемотка отключена.
+
+## Участники
+
+- [@obezglavlen](https://github.com/obezglavlen) подготовил первую версию поддержки macOS. [PR #12](https://github.com/noobsera13-hash/music-cli/pull/12)
+- [@mijock](https://github.com/mijock) предложил исправление для YouTube Music, когда новый поток сразу возвращает HTTP 403. [PR #15](https://github.com/noobsera13-hash/music-cli/pull/15)
+- [@vrtxm](https://github.com/vrtxm) и [@scitchy](https://github.com/scitchy) поделились пользовательскими форками и идеями для Яндекс Музыки и SoundCloud.
+- [@Namilsk](https://github.com/Namilsk) помог с пакетом Arch Linux. Спасибо ему и сообществу Telegram за тестирование, обратную связь и идеи для новых платформ. [PR #1](https://github.com/noobsera13-hash/music-cli/pull/1)
