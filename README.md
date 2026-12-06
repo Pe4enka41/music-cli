@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="music-cli — Hi-Res Terminal Audio Player in Rust" width="100%" />
+  <img src="assets/banner.svg" alt="music-cli, Hi-Res Terminal Audio Player in Rust" width="100%" />
 </p>
 
 > [!IMPORTANT]
-> **Это форк.** Оригинальный проект — [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli).
-> Этот форк — **только для Windows** (x64 / x86) и содержит исправления под Windows: системный TLS (Schannel), устойчивый запуск yt-dlp, воспроизведение YouTube/радио в сетях с DPI и корректные имена/битрейты скачанных файлов.
-> Полный список отличий от upstream: **[FORK.md](FORK.md)**.
+> **Это форк.** Оригинальный проект: [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli).
+> Форк работает только в Windows (x64 и x86). Системный TLS заменяет rustls, а проверка yt-dlp учитывает медленный старт. Потоки YouTube и радио работают в сетях с DPI. Библиотека показывает реальный битрейт, имена скачанных файлов не дублируют исполнителя.
+> Список изменений: **[FORK.md](FORK.md)**.
 
 <p align="center">
   <a href="https://github.com/Pe4enka41/music-cli/releases/latest">
@@ -25,7 +25,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-2024-DEA584?style=flat-square&logo=rust&logoColor=white&labelColor=121A24" alt="Rust" />
   <img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078D6?style=flat-square&logo=windows&logoColor=white&labelColor=121A24" alt="Windows" />
-  <img src="https://img.shields.io/badge/Fork-Windows--only-3FE0A8?style=flat-square&logo=github&logoColor=white&labelColor=121A24" alt="Windows-only fork" />
+  <img src="https://img.shields.io/badge/Fork-Windows-3FE0A8?style=flat-square&logo=github&logoColor=white&labelColor=121A24" alt="Fork for Windows" />
 </p>
 
 <p align="center">
@@ -58,12 +58,12 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎧 Hi-Res звук из коробки</h3>
+      <h3>Hi-Res звук из коробки</h3>
       Один бинарник без внешних кодеков: <b>FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A</b>, sinc-ресемплинг (<code>rubato</code>).<br/>
       • <b>Windows:</b> WASAPI Shared + событийный <b>WASAPI Exclusive</b> с выбором ЦАП (<code>O</code>)
     </td>
     <td width="50%" valign="top">
-      <h3>🎨 Обложки, FFT и Zen-караоке</h3>
+      <h3>Обложки, FFT и Zen-караоке</h3>
       • Режимы обложек: <code>ASCII</code>, <code>Pixel</code> (<code>▀</code>) и <code>HD</code> (Kitty / Sixel / iTerm2)<br/>
       • Анимации: <code>диск</code>, <code>3d ось</code>, <code>статика</code> (<code>V</code>), сборка частицами<br/>
       • Живой <b>FFT-визуализатор</b> вокруг обложки или столбиками (<code>E</code>)<br/>
@@ -72,7 +72,7 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🌐 5 источников музыки</h3>
+      <h3>5 источников музыки</h3>
       • <b>[1] Локальная библиотека:</b> все треки (<code>F1</code>), папки-плейлисты (<code>F4</code>), мгновенная индексация<br/>
       • <b>[2] YouTube Music:</b> каталог, «Моя волна», стрим с перемоткой, скачивание с тегами и обложкой (<code>D</code>)<br/>
       • <b>[3] Интернет-радио:</b> 21+ станция (Radio Paradise FLAC, SomaFM, Nightride FM) + <code>radio-browser.info</code><br/>
@@ -80,7 +80,7 @@
       • <b>[5] SoundCloud:</b> поиск, стриминг, лайки и плейлисты (<code>L</code>)
     </td>
     <td width="50%" valign="top">
-      <h3>🎛️ EQ, фон, плейлисты и Discord</h3>
+      <h3>EQ, фон, плейлисты и Discord</h3>
       • <b>5-полосный эквалайзер</b> в реальном времени с пресетами (Flat, Bass Boost, Vocal, Rock, Electronic, Acoustic, Custom)<br/>
       • <b>Фоновое управление:</b> Windows SMTC + глобальные хоткеи + трей (<code>F8</code>)<br/>
       • <b>Импорт плейлистов (<code>F7</code>):</b> ссылки Spotify, <code>.m3u/.m3u8</code>, <code>.csv</code> Exportify, <code>.txt</code>, <code>.json</code><br/>
@@ -94,9 +94,9 @@
 ## Сборки этого форка
 
 > [!IMPORTANT]
-> Это **Windows-only форк**. Здесь нет сборок для Linux, macOS, Android и Termux — они остались в [оригинальном репозитории](https://github.com/noobsera13-hash/music-cli).
-> Готовые бинарники публикуются только в [GitHub Releases форка](https://github.com/Pe4enka41/music-cli/releases/latest) вместе с `SHA256SUMS`.
-> Что именно изменено относительно upstream — в [FORK.md](FORK.md).
+> Это сборка только для Windows. Сборок для Linux, macOS, Android и Termux здесь нет. Они остались в [оригинальном проекте](https://github.com/noobsera13-hash/music-cli).
+> Готовые бинарники лежат в [GitHub Releases форка](https://github.com/Pe4enka41/music-cli/releases/latest) вместе с `SHA256SUMS`.
+> Список изменений: [FORK.md](FORK.md).
 
 | Платформа | Файл в релизе |
 |---|---|
@@ -149,12 +149,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CommandName m
 
 ```powershell
 music                # восстановить прошлую папку и вкладку
-music "D:\Music"     # Windows — открыть конкретную папку
+music "D:\Music"     # Windows: открыть конкретную папку
 ```
 
-- `F1` — **все треки** библиотеки без дублей (приоритет у копии ближе к корню).
-- `F4` — **плейлисты** по папкам; `F5` — играть всю папку с подпапками.
-- `F7` — **импорт плейлистов** из `.m3u/.m3u8`, `.csv` (Exportify/Spotify), `.txt`, `.json` и публичных ссылок Spotify (`open.spotify.com/...`) с сопоставлением по локальной библиотеке и YouTube Music.
+- `F1` показывает **все треки** библиотеки без дублей. Копия ближе к корню имеет приоритет.
+- `F4` открывает **плейлисты** по папкам. `F5` играет всю папку с подпапками.
+- `F7` импортирует **плейлисты** из `.m3u/.m3u8`, `.csv` (Exportify/Spotify), `.txt`, `.json` и публичных ссылок Spotify (`open.spotify.com/...`). Импорт сопоставляет треки с локальной библиотекой и YouTube Music.
 
 ## Основные клавиши
 
@@ -166,8 +166,8 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 | `Tab` / `F` | Вид плеера: Split → Обложка + караоке → Обложка \| текст → Чистая обложка · `Esc` назад |
 | `V` / `G` / `E` | Режим обложки (`диск` / `3d ось` / `статика`) · `ASCII → Pixel → HD` · FFT-визуализатор |
 | `H` / `Р` | Показать или скрыть руки в Zen-режиме |
-| `1`–`5` | Локальные / YouTube Music / Радио / Яндекс Музыка / SoundCloud |
-| `/` · `S` · `Z` / `R` | Поиск · Сортировка (`Shift+S` — обратная) · Перемешать (`⇄`) / Повтор (`↻`) |
+| `1`-`5` | Локальные / YouTube Music / Радио / Яндекс Музыка / SoundCloud |
+| `/` · `S` · `Z` / `R` | Поиск · Сортировка (`Shift+S` включает обратную) · Перемешать (`⇄`) / Повтор (`↻`) |
 | `D` / `B` / `L` | Скачать трек с тегами (YTM) · Избранное радио · Вход в аккаунт (Яндекс / SoundCloud) |
 | `O` | Настройки: папка (`C`), ЦАП, WASAPI (`M`), эквалайзер, фоновое управление, Discord RPC |
 | `F7` / `F8` / `T` | Импорт плейлистов · Трей Windows · Прикрепить локальный текст (`.lrc` / `.txt`) |
@@ -178,7 +178,7 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 ## Подробности и тонкая настройка
 
 <details>
-<summary><b>🎛️ Эквалайзер, Discord Rich Presence и локальные тексты</b></summary>
+<summary><b>Эквалайзер, Discord Rich Presence и локальные тексты</b></summary>
 
 - **Эквалайзер (`O → Эквалайзер`):** включи клавишей `Enter`, стрелками `←` / `→` выбирай пресет (`Flat`, `Bass Boost`, `Vocal`, `Rock`, `Electronic`, `Acoustic`) или крути полосы от −12 до +12 дБ (сохраняется в `Custom`).
 - **Discord Rich Presence (`O → Фоновое управление`):** укажи Application ID из [Discord Developer Portal](https://discord.com/developers/applications) и включи интеграцию. Показывает трек, исполнителя, альбом и таймер; на паузе очищается. По умолчанию выключено.
@@ -187,7 +187,7 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 </details>
 
 <details>
-<summary><b>⌨️ Фоновое управление, трей и конфиг хоткеев</b></summary>
+<summary><b>Фоновое управление, трей и конфиг хоткеев</b></summary>
 
 - **Windows:** системная медиапанель (SMTC), медиаклавиши и кнопки гарнитуры работают в фоне. В `O → Фоновое управление` можно переназначить сочетания и включить трей (`F8` скрывает/возвращает классическую консоль; в Windows Terminal меню трея активно без скрытия общего окна).
 - **Восстановление ЦАП:** при отключении устройства плеер автоматически переключается на системный выход и сохраняет позицию локального трека.
@@ -200,15 +200,15 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 | `hotkey_previous` | `Ctrl+Alt+Left` |
 | `tray_enabled` | `true` (Windows) |
 
-Поддерживаются модификаторы `Ctrl`, `Alt`, `Shift`, `Super` (`Win`) и клавиши `Space`, стрелки, `A`–`Z`, `0`–`9`, `F1`–`F12`, `MediaPlayPause`, `MediaNext`, `MediaPrev`.
+Поддерживаются модификаторы `Ctrl`, `Alt`, `Shift`, `Super` (`Win`) и клавиши `Space`, стрелки, `A`-`Z`, `0`-`9`, `F1`-`F12`, `MediaPlayPause`, `MediaNext`, `MediaPrev`.
 
 </details>
 
 <details>
-<summary><b>🧹 Кэш и удаление</b></summary>
+<summary><b>Кэш и удаление</b></summary>
 
-- `music --cache-info` — пути и размеры настроек, индекса, кэша текстов и скачанных треков.
-- `music --clear-cache` — очистка индекса библиотеки и кэша текстов (перед очисткой закрой другие копии плеера).
+- `music --cache-info` показывает пути и размеры настроек, индекса, кэша текстов и скачанных треков.
+- `music --clear-cache` очищает индекс библиотеки и кэш текстов. Перед очисткой закрой другие копии плеера.
 - **Удаление:** `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall` (добавь `-PurgeData` для удаления настроек и кэша).
 
 Локальная музыка и скачанные треки при удалении не трогаются.
@@ -216,7 +216,7 @@ music "D:\Music"     # Windows — открыть конкретную папк�
 </details>
 
 <details>
-<summary id="сборка-из-исходников"><b>🛠️ Сборка из исходников (Windows)</b></summary>
+<summary id="сборка-из-исходников"><b>Сборка из исходников (Windows)</b></summary>
 
 Нужны [Rust](https://rustup.rs/) с MSVC-тулчейном и Visual Studio Build Tools с компонентом «Desktop development with C++».
 
@@ -225,7 +225,7 @@ cargo build --release --locked
 # готовый бинарник: target\release\term-player.exe
 ```
 
-Скопируй его как `music.exe` в `%LOCALAPPDATA%\music-cli` и добавь эту папку в `PATH` — или просто используй установщик из раздела [Установка](#windows-powershell).
+Скопируй его как `music.exe` в `%LOCALAPPDATA%\music-cli` и добавь эту папку в `PATH`. Или используй установщик из раздела [Установка](#windows-powershell).
 
 </details>
 
@@ -233,12 +233,10 @@ cargo build --release --locked
 
 ## Участники
 
-- [@obezglavlen](https://github.com/obezglavlen) — первая версия поддержки macOS ([PR #12](https://github.com/noobsera13-hash/music-cli/pull/12))
-- [@mijock](https://github.com/mijock) — исправление HTTP 403 при старте нового потока YouTube Music ([PR #15](https://github.com/noobsera13-hash/music-cli/pull/15))
-- [@vrtxm](https://github.com/vrtxm) и [@scitchy](https://github.com/scitchy) — идеи и пользовательские форки для Яндекс Музыки и SoundCloud
-- [@Namilsk](https://github.com/Namilsk) — помощь с пакетом Arch Linux ([PR #1](https://github.com/noobsera13-hash/music-cli/pull/1))
-
-Спасибо всем участникам и сообществу Telegram за тестирование, багрепорты и идеи для новых платформ!
+- [@obezglavlen](https://github.com/obezglavlen): первая версия поддержки macOS ([PR #12](https://github.com/noobsera13-hash/music-cli/pull/12))
+- [@mijock](https://github.com/mijock): исправление HTTP 403 при старте нового потока YouTube Music ([PR #15](https://github.com/noobsera13-hash/music-cli/pull/15))
+- [@vrtxm](https://github.com/vrtxm) и [@scitchy](https://github.com/scitchy): идеи и пользовательские форки для Яндекс Музыки и SoundCloud
+- [@Namilsk](https://github.com/Namilsk): помощь с пакетом Arch Linux ([PR #1](https://github.com/noobsera13-hash/music-cli/pull/1))
 
 ---
 
