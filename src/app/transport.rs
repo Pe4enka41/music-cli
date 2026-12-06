@@ -350,6 +350,8 @@ impl App {
         if self.current_audio_request(request_id) {
             self.transport.opened_entry = self.transport.active_open.map(|(_, entry)| entry);
             self.transport.open_cancel = None;
+            // A fresh stream is playing, so any earlier network/HTTP error is stale.
+            self.ytm.playback_error = None;
             if let Some(resolved) = self.transport.opening_source.take()
                 && self.ytm.account.session.cookies().is_none()
             {
@@ -417,7 +419,12 @@ impl App {
             &error,
             DecodeError::Http(kind)
                 if kind.needs_refresh()
-                    || matches!(kind, HttpAudioError::Network | HttpAudioError::Timeout)
+                    || matches!(
+                        kind,
+                        HttpAudioError::Forbidden
+                            | HttpAudioError::Network
+                            | HttpAudioError::Timeout
+                    )
         );
         if self.transport.retried || !retriable {
             self.transport.active_open = None;

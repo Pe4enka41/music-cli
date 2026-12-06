@@ -4,18 +4,11 @@ use std::io::{self, IsTerminal};
 
 pub fn auto_compatibility() -> bool {
     let term = std::env::var("TERM").unwrap_or_default();
-    let modern_windows = ["WT_SESSION", "TERM_PROGRAM", "ConEmuANSI", "MSYSTEM"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some());
     std::env::var_os("NO_COLOR").is_some()
         || matches!(
             term.as_str(),
             "linux" | "dumb" | "vt100" | "vt220" | "cons25"
         )
-        || (cfg!(windows)
-            && io::stdout().is_terminal()
-            && !modern_windows
-            && !term.starts_with("xterm"))
 }
 
 pub fn apply_compatibility(buffer: &mut Buffer) {
