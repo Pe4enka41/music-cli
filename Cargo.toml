@@ -1,6 +1,6 @@
 [package]
 name = "term-player"
-version = "0.4.0"
+version = "0.4.0+fork.1"
 edition = "2024"
 description = "Hi-Res terminal audio player with ASCII art animations, FFT visualizer, lyrics, and streaming"
 
@@ -55,14 +55,11 @@ ogg = "=0.9.2"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = { version = "=0.18.2", default-features = false }
 
-[target.'cfg(not(windows))'.dependencies]
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "json"] }
-
 [target.'cfg(all(target_os = "android", not(target_has_atomic = "64")))'.dependencies]
 portable-atomic = "=1.15.0"
 
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "native-tls", "json"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["native-tls", "json"] }
 windows-sys = { version = '=0.61.2', features = ['Win32_Foundation', 'Win32_System_Console', 'Win32_System_Threading', 'Win32_System_JobObjects', 'Win32_Security', 'Win32_Security_Cryptography', 'Win32_System_Memory', 'Win32_System_LibraryLoader', 'Win32_Graphics_Gdi', 'Win32_UI_Input_KeyboardAndMouse', 'Win32_UI_Shell', 'Win32_UI_WindowsAndMessaging'] }
 windows = { version = '=0.62.2', features = ['Foundation', 'Media', 'Win32_System_WinRT'] }
 wasapi = "=0.27.0"

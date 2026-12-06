@@ -1,5 +1,5 @@
 # music-cli installer for Windows (PowerShell)
-# Usage: irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex
+# Usage: irm https://raw.githubusercontent.com/Pe4enka41/music-cli/main/install.ps1 | iex
 param(
     [Alias("Name")]
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
@@ -11,7 +11,7 @@ param(
 $explicitName = $PSBoundParameters.ContainsKey("CommandName")
 & {
     $ErrorActionPreference = "Stop"
-    $repo = "noobsera13-hash/music-cli"
+    $repo = "Pe4enka41/music-cli"
     $binDir = Join-Path $env:LOCALAPPDATA "music-cli"
     $oldHashes = @(
         "132466ce3055117b7c92c6cb58f59619c12e8648c67123e2bec75465a8838315",
