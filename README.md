@@ -94,7 +94,7 @@
 ## Сборки этого форка
 
 > [!IMPORTANT]
-> Это сборка только для Windows. Сборок для Linux, macOS, Android и Termux здесь нет. Они остались в [оригинальном проекте](https://github.com/noobsera13-hash/music-cli).
+> Это сборка только для Windows. Сборок для других платформ здесь нет. Они остались в [оригинальном проекте](https://github.com/noobsera13-hash/music-cli).
 > Готовые бинарники лежат в [GitHub Releases форка](https://github.com/Pe4enka41/music-cli/releases/latest) вместе с `SHA256SUMS`.
 > Список изменений: [FORK.md](FORK.md).
 

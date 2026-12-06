@@ -1,6 +1,6 @@
 # Это форк
 
-Это сборка music-cli для Windows. Оригинальный проект [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli) поддерживает ещё Linux, macOS, Android и Termux. В этом форке осталась только Windows-сборка.
+Это сборка music-cli для Windows. Оригинальный проект [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli) поддерживает другие платформы. В этом форке осталась только Windows-сборка.
 
 - Форк: https://github.com/Pe4enka41/music-cli
 - Оригинальный проект: https://github.com/noobsera13-hash/music-cli
