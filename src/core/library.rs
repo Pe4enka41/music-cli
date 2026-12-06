@@ -583,7 +583,15 @@ fn inspect_cached(
         sample_rate = props.sample_rate();
         channels = props.channels().map(|c| c as u16);
         bit_depth = props.bit_depth();
-        bitrate_kbps = props.audio_bitrate().or_else(|| props.overall_bitrate());
+        // Some AAC-in-MP4 files carry an empty ES descriptor, and lofty then
+        // reports a bogus tiny audio bitrate. Prefer the container bitrate in
+        // that case; it reflects the real stream size.
+        let audio_kbps = props.audio_bitrate();
+        let overall_kbps = props.overall_bitrate();
+        bitrate_kbps = match audio_kbps {
+            Some(kbps) if kbps >= 32 => Some(kbps),
+            _ => overall_kbps.or(audio_kbps),
+        };
 
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             if let Some(t) = tag.title() {

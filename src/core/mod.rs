@@ -3,6 +3,7 @@ pub mod audio;
 pub mod diagnostics;
 pub mod discord_rpc;
 pub mod fft;
+pub mod http;
 pub mod library;
 pub mod lyrics;
 pub mod media_controls;

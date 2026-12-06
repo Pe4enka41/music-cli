@@ -65,7 +65,7 @@ pub(super) fn managed_path() -> PathBuf {
 }
 
 pub(super) fn install() -> Result<(), InstallError> {
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(90)))
         .user_agent(concat!("music-cli/", env!("CARGO_PKG_VERSION")))

@@ -3,7 +3,7 @@ use crate::core::audio::decode::DecodeError;
 use crate::core::queue::{
     QueueEntry, QueueEntryId, QueueSource, QueueTransition, RadioContinuation, ResolveKey,
 };
-use crate::core::stream::http_source::HttpOpenOptions;
+use crate::core::stream::http_source::{HttpAudioError, HttpOpenOptions};
 use crate::core::stream::youtube::{CancelOnDrop, ResolveRequest, ResolveResponse, ResolvedSource};
 use crate::core::types::*;
 use std::time::{Duration, Instant, SystemTime};
@@ -398,7 +398,8 @@ impl App {
         self.transport.pending_seek = None;
         let opening = self.transport.opening_source.take();
         if let DecodeError::Http(kind) = &error
-            && kind.rejects_url()
+            && (kind.rejects_url()
+                || matches!(kind, HttpAudioError::Network | HttpAudioError::Timeout))
         {
             if let Some(source) = opening
                 .as_ref()
@@ -412,9 +413,13 @@ impl App {
             self.transport.prefetch_cancel = None;
             self.transport.prefetched = None;
         }
-        if self.transport.retried
-            || !matches!(&error, DecodeError::Http(kind) if kind.needs_refresh())
-        {
+        let retriable = matches!(
+            &error,
+            DecodeError::Http(kind)
+                if kind.needs_refresh()
+                    || matches!(kind, HttpAudioError::Network | HttpAudioError::Timeout)
+        );
+        if self.transport.retried || !retriable {
             self.transport.active_open = None;
             self.transport.pause_requested = None;
             self.playback_error(&error.to_string());

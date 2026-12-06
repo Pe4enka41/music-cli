@@ -9,7 +9,7 @@ use std::time::Duration;
 const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 
 pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::core::http::platform_tls(ureq::Agent::config_builder())
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(Some(Duration::from_secs(10)))
         .max_redirects(0)
@@ -300,7 +300,7 @@ const PLAYER_VERSION: &str = "1.65.10";
 pub const PLAYER_USER_AGENT: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
 pub fn player_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::core::http::platform_tls(ureq::Agent::config_builder())
         .timeout_global(Some(Duration::from_secs(4)))
         .user_agent(PLAYER_USER_AGENT)
         .build()
@@ -417,7 +417,7 @@ mod tests {
         );
         worker.join().unwrap();
 
-        let timeout_agent = ureq::Agent::config_builder()
+        let timeout_agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
             .timeout_global(Some(Duration::from_millis(100)))
             .build()
             .new_agent();

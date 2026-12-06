@@ -3,9 +3,13 @@ use crate::core::ytm::session::{COOKIE_EXPIRED, Session};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+// The official yt-dlp binary is a self-extracting bundle: a cold start can take
+// several seconds on Windows (antivirus scans the extracted payload). The probe
+// must not treat that as an incompatible helper.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +59,7 @@ impl HelperError {
     }
 }
 
+#[derive(Clone)]
 pub struct Helper {
     pub path: PathBuf,
     pub version: String,
@@ -63,15 +68,68 @@ pub struct Helper {
 
 impl Helper {
     pub fn with_runtime(mut self, deadline: Instant, cancelled: &impl Fn() -> bool) -> Self {
-        self.runtime = find_js_runtime(&self, deadline, cancelled);
+        if self.runtime.is_none() {
+            self.runtime = find_js_runtime(&self, deadline, cancelled);
+            refresh_cached_runtime(&self);
+        }
         self
     }
 }
 
+#[derive(Clone)]
 pub struct JsRuntime {
     pub name: &'static str,
     pub version: String,
     path: PathBuf,
+}
+
+/// Probed helper binaries are cached for the lifetime of the process. Every
+/// probe costs a full process start of the bundled yt-dlp, which is too slow to
+/// repeat for each track.
+struct CachedHelper {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    helper: Helper,
+}
+
+fn helper_cache() -> &'static Mutex<Option<CachedHelper>> {
+    static CACHE: OnceLock<Mutex<Option<CachedHelper>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn file_modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+fn cached_helper(candidates: &[PathBuf]) -> Option<Helper> {
+    let cache = helper_cache().lock().ok()?;
+    let cached = cache.as_ref()?;
+    if !candidates.contains(&cached.path) || file_modified(&cached.path) != cached.modified {
+        return None;
+    }
+    Some(cached.helper.clone())
+}
+
+fn cache_helper(helper: &Helper) {
+    let Ok(mut cache) = helper_cache().lock() else {
+        return;
+    };
+    *cache = Some(CachedHelper {
+        path: helper.path.clone(),
+        modified: file_modified(&helper.path),
+        helper: helper.clone(),
+    });
+}
+
+fn refresh_cached_runtime(helper: &Helper) {
+    let Ok(mut cache) = helper_cache().lock() else {
+        return;
+    };
+    if let Some(cached) = cache.as_mut()
+        && cached.path == helper.path
+    {
+        cached.helper.runtime = helper.runtime.clone();
+    }
 }
 
 fn path_candidates(name: &str) -> std::vec::IntoIter<PathBuf> {
@@ -90,11 +148,17 @@ pub fn find_yt_dlp(
         .ok()
         .and_then(|path| Some(path.parent()?.join(YT_DLP_BIN_NAME)));
     let managed = super::youtube_install::managed_path();
-    let candidates = [managed]
+    let candidates: Vec<PathBuf> = [managed]
         .into_iter()
         .chain(current)
-        .chain(path_candidates(YT_DLP_BIN_NAME));
-    select_helper(candidates, deadline, cancelled)
+        .chain(path_candidates(YT_DLP_BIN_NAME))
+        .collect();
+    if let Some(helper) = cached_helper(&candidates) {
+        return Ok(helper);
+    }
+    let helper = select_helper(candidates.into_iter(), deadline, cancelled)?;
+    cache_helper(&helper);
+    Ok(helper)
 }
 
 pub(super) fn find_managed_yt_dlp(deadline: Instant) -> Result<Helper, HelperError> {

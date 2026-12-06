@@ -77,6 +77,24 @@ impl DownloadInfo {
         }
     }
 
+    /// Builds a readable file stem from the resolved tags, avoiding the common
+    /// "Artist - Artist - Title" duplication of YouTube titles.
+    pub(super) fn file_stem(&self, item: &YtTrackItem) -> Option<String> {
+        let tags = self.tags(item);
+        let title = tags.title.trim();
+        if title.is_empty() {
+            return None;
+        }
+        let artist = tags.artist.trim();
+        let stem = if artist.is_empty() || starts_with_artist(title, artist) {
+            title.to_string()
+        } else {
+            format!("{artist} - {title}")
+        };
+        let stem = sanitize_file_stem(&stem);
+        (!stem.is_empty()).then_some(stem)
+    }
+
     pub(super) fn write_to(
         &self,
         path: &Path,
@@ -105,6 +123,37 @@ impl DownloadInfo {
         write_tags(path, &tags, cover).map_err(|_| "Не удалось записать теги в скачанный файл")?;
         Ok(has_cover)
     }
+}
+
+fn starts_with_artist(title: &str, artist: &str) -> bool {
+    let title = title.trim_start();
+    let Some(prefix) = title.get(..artist.len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(artist) {
+        return false;
+    }
+    matches!(
+        title[artist.len()..].chars().next(),
+        None | Some(' ' | '-' | '\u{2013}' | '\u{2014}' | ':')
+    )
+}
+
+fn sanitize_file_stem(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => out.push(' '),
+            ch if ch.is_control() => out.push(' '),
+            ch => out.push(ch),
+        }
+    }
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .trim_matches(|ch: char| ch == '.' || ch.is_whitespace())
+        .chars()
+        .take(150)
+        .collect()
 }
 
 fn front_cover(bytes: Vec<u8>) -> Option<Picture> {

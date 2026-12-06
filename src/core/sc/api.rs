@@ -49,7 +49,7 @@ pub struct ScApi {
 
 impl ScApi {
     pub fn new(cache_dir: PathBuf, token: Option<String>) -> Self {
-        let agent = ureq::Agent::config_builder()
+        let agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(45)))
             .user_agent(USER_AGENT)

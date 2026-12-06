@@ -242,7 +242,7 @@ pub fn search_radio_stations(query: &str) -> Result<Vec<RadioStation>, String> {
         })
         .collect();
 
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
         .timeout_global(Some(Duration::from_secs(8)))
         .user_agent("term-player/0.1 (https://github.com/local/term-player)")
         .build()

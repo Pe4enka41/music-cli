@@ -361,7 +361,7 @@ impl SpotifyLink {
 }
 
 fn fetch_spotify(link: &SpotifyLink) -> Result<Source, String> {
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
         .timeout_global(Some(Duration::from_secs(8)))
         .max_redirects(0)
         .user_agent("Mozilla/5.0")

@@ -61,7 +61,7 @@ pub struct DownloadedFile {
 }
 
 fn helper_capabilities(managed_only: bool) -> YtmCapabilities {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let helper = if managed_only {
         find_managed_yt_dlp(deadline)
     } else {
@@ -463,7 +463,7 @@ fn yt_download(
     if let Some(file) = existing_download(&dest_dir, &item.id) {
         return Ok(file);
     }
-    let probe_deadline = Instant::now() + Duration::from_secs(8);
+    let probe_deadline = Instant::now() + Duration::from_secs(20);
     let helper = find_yt_dlp(probe_deadline, cancelled)
         .map_err(HelperError::message)?
         .with_runtime(probe_deadline, cancelled);
@@ -567,6 +567,19 @@ fn download_with_helper(
         temporary = opus;
     }
     let cover_missing = !info.write_to(&temporary, item, cancelled)?;
+    if let Some(stem) = info.file_stem(item)
+        && let Some(parent) = temporary.parent()
+    {
+        let ext = temporary
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("m4a");
+        let target = parent.join(format!("{stem} [{}].{ext}", item.id));
+        if target != temporary {
+            std::fs::rename(&temporary, &target).map_err(|_| destination_error())?;
+            temporary = target;
+        }
+    }
     let path = dest_dir.join(temporary.file_name().ok_or_else(destination_error)?);
     let _lock = crate::config::lock_atomic_write(&dest_dir.join(".music-cli-downloads"))
         .map_err(|_| destination_error())?;

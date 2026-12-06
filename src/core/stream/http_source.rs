@@ -176,7 +176,7 @@ impl RangeMediaSource {
         deadline: Instant,
         delays: &[Duration],
     ) -> io::Result<Self> {
-        let agent = ureq::Agent::config_builder()
+        let agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(15)))
             .timeout_per_read(Some(Duration::from_secs(10)))

@@ -179,7 +179,7 @@ fn spawn(
 }
 
 pub(crate) fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::core::http::platform_tls(ureq::Agent::config_builder())
         .timeout_global(Some(Duration::from_secs(3)))
         .https_only(true)
         .build()

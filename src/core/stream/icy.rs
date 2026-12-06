@@ -23,11 +23,13 @@ pub struct LiveIcySource {
 
 impl LiveIcySource {
     pub fn open(url: String, title_tx: Option<Sender<String>>) -> Result<Self, String> {
-        let agent = ureq::Agent::config_builder()
+        // Several stations reject non-browser clients with 403.
+        const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+        let agent = crate::core::http::platform_tls(ureq::Agent::config_builder())
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(12)))
             .timeout_per_call(None)
-            .user_agent("term-player/0.1")
+            .user_agent(USER_AGENT)
             .build()
             .new_agent();
 

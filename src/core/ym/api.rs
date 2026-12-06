@@ -16,7 +16,7 @@ const DEVICE_NAME: &str = "music-cli";
 const TRACKS_CHUNK: usize = 100;
 
 pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::core::http::platform_tls(ureq::Agent::config_builder())
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_global(Some(Duration::from_secs(20)))
         .user_agent("Yandex-Music-API")
