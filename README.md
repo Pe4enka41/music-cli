@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="music-cli, Hi-Res Terminal Audio Player in Rust" width="100%" />
+  <img src="assets/banner.svg" alt="music-cli, Windows-only fork" width="100%" />
 </p>
 
 > [!IMPORTANT]
