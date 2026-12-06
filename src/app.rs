@@ -44,7 +44,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct PendingDevice {
     request_id: RequestId,
@@ -100,6 +100,11 @@ pub struct App {
     pub scanned_count: usize,
     pub roots: Vec<PathBuf>,
     library_startup: Receiver<LibraryStartup>,
+    library_watch_rx: Receiver<()>,
+    library_watch_tx: Sender<()>,
+    library_watcher: Option<crate::core::library::watch::LibraryWatcher>,
+    library_watch_roots: Vec<PathBuf>,
+    library_watch_dirty: Option<Instant>,
 
     pub tracks_by_id: HashMap<TrackId, TrackMeta>,
     pub all_tracks: Vec<TrackMeta>,
@@ -253,6 +258,7 @@ impl App {
         let (resolve_results, resolve_rx) = crossbeam_channel::bounded(16);
         let resolve_tx = spawn_resolver("ytm-resolve", resolve_results.clone());
         let prefetch_tx = spawn_resolver("ytm-prefetch", resolve_results);
+        let (library_watch_tx, library_watch_rx) = crossbeam_channel::bounded(1);
         Self {
             saved_config: config.clone(),
             zen_hands: config.zen_hands,
@@ -292,6 +298,11 @@ impl App {
             scanned_count: 0,
             roots: Vec::new(),
             library_startup: crossbeam_channel::never(),
+            library_watch_rx,
+            library_watch_tx,
+            library_watcher: None,
+            library_watch_roots: Vec::new(),
+            library_watch_dirty: None,
             tracks_by_id: HashMap::new(),
             all_tracks: Vec::new(),
             visible_ids: Vec::new(),
@@ -667,6 +678,7 @@ impl App {
         self.analyzer.update(dt_secs, is_playing);
 
         self.drain_library_events();
+        self.drain_library_watch();
     }
 
     fn drain_library_events(&mut self) {
@@ -676,6 +688,23 @@ impl App {
         }
         if dirty {
             self.reindex_library();
+        }
+    }
+
+    fn drain_library_watch(&mut self) {
+        let mut changed = false;
+        while self.library_watch_rx.try_recv().is_ok() {
+            changed = true;
+        }
+        if changed {
+            self.library_watch_dirty = Some(Instant::now());
+        }
+        if let Some(dirty) = self.library_watch_dirty
+            && dirty.elapsed() >= Duration::from_millis(1200)
+            && !self.scanning
+        {
+            self.library_watch_dirty = None;
+            self.start_library_scan();
         }
     }
 

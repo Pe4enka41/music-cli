@@ -1,6 +1,6 @@
 [package]
 name = "term-player"
-version = "0.4.0+fork.2"
+version = "0.4.0+fork.3"
 edition = "2024"
 description = "Hi-Res terminal audio player with ASCII art animations, FFT visualizer, lyrics, and streaming"
 
@@ -26,6 +26,9 @@ audioadapter-buffers = "=2.0.0"
 # Concurrency & lock-free buffers
 ringbuf = "=0.4.8"
 crossbeam-channel = "=0.5.15"
+
+# Filesystem watching
+notify = "=9.0.0"
 
 # DSP & Artwork
 rustfft = { version = "=6.4.1", default-features = false, features = ["avx", "sse", "neon"] }

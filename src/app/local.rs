@@ -212,13 +212,26 @@ impl App {
         self.list_scroll = 0;
     }
 
-    pub(super) fn start_library_scan(&mut self) {
-        self.scan_cancel.store(true, Ordering::Relaxed);
+    fn restart_library_watcher(&mut self, roots: &[PathBuf]) {
+        if self.library_watcher.is_some() && roots == self.library_watch_roots.as_slice() {
+            return;
+        }
+        self.library_watch_roots = roots.to_vec();
+        self.library_watcher = if roots.is_empty() {
+            None
+        } else {
+            crate::core::library::watch::watch_roots(roots, self.library_watch_tx.clone()).ok()
+        };
+        while self.library_watch_rx.try_recv().is_ok() {}
+    }
+
+    pub(super) fn start_library_scan(&mut self) {        self.scan_cancel.store(true, Ordering::Relaxed);
         self.scan_cancel = Arc::new(AtomicBool::new(false));
         self.local.generation += 1;
         self.local.scan_ids.clear();
         self.scanned_count = 0;
         let roots = self.scan_roots();
+        self.restart_library_watcher(&roots);
         self.scanning = !roots.is_empty();
         self.reindex_library();
         if self.scanning {
