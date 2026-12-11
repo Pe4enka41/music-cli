@@ -75,6 +75,12 @@ impl App {
         if start >= entries.len() {
             return;
         }
+        if !entries
+            .iter()
+            .any(|(_, source)| matches!(source, QueueSource::Yandex(_)))
+        {
+            self.ym.playing_wave = false;
+        }
         self.revoke_prime();
         self.queue
             .replace(entries, start, self.config.shuffle && !ordered);
@@ -596,6 +602,18 @@ impl App {
 
     pub(super) fn handle_track_ended(&mut self) {
         self.revoke_prime();
+        if self.ym.playing_wave
+            && let Some(entry) = self.queue.current().cloned()
+            && let QueueSource::Yandex(item) = entry.source
+        {
+            self.ym.wave_queue_id = Some(item.id.to_string());
+            let seconds = self
+                .snapshot
+                .duration_ms
+                .unwrap_or(self.snapshot.position_ms) as f64
+                / 1000.0;
+            self.send_ym_wave_feedback("trackFinished", Some(&item), Some(seconds));
+        }
         if let Some(pos) = self.queue.next(self.config.repeat, true) {
             self.advance_to(pos);
         } else {
@@ -608,6 +626,14 @@ impl App {
         if self.queue.current().is_none() {
             self.play_current_tab_selection();
             return;
+        }
+        if self.ym.playing_wave
+            && let Some(entry) = self.queue.current().cloned()
+            && let QueueSource::Yandex(item) = entry.source
+        {
+            self.ym.wave_queue_id = Some(item.id.to_string());
+            let seconds = self.snapshot.position_ms as f64 / 1000.0;
+            self.send_ym_wave_feedback("skip", Some(&item), Some(seconds));
         }
         self.revoke_prime();
         if let Some(pos) = self.queue.next(self.config.repeat, false) {

@@ -5,7 +5,7 @@ use crate::core::types::{Playable, RequestId, SourceTab};
 use crate::core::ym::model::{DeviceCode, YmAccountInfo, YmPlaylist, YmSection, YmTrackItem};
 use crate::core::ym::worker::{YmRequest, YmResponse};
 use crate::ui::text_input::TextField;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub enum YmAuthDialog {
     DeviceCode {
@@ -31,10 +31,12 @@ pub struct YmState {
     pub search_req: Option<RequestId>,
 
     pub wave_tracks: Vec<YmTrackItem>,
-    pub wave_batch_id: Option<String>,
+    pub wave_batches: HashMap<u64, String>,
     pub wave_busy: bool,
     pub wave_req: Option<RequestId>,
     pub playing_wave: bool,
+    pub wave_queue_id: Option<String>,
+    pub wave_empty_attempts: u8,
 
     pub likes_tracks: Vec<YmTrackItem>,
     pub likes_loaded: bool,
@@ -226,13 +228,9 @@ impl App {
         let request_id = self.alloc_req();
         self.ym.wave_busy = true;
         self.ym.wave_req = Some(request_id);
-        let batch_id = if append {
-            self.ym.wave_batch_id.clone()
-        } else {
-            None
-        };
+        let batch_id = None;
         let queue_last_track_id = if append {
-            self.ym.wave_tracks.last().map(YmTrackItem::api_id)
+            self.ym.wave_queue_id.clone()
         } else {
             None
         };
@@ -345,14 +343,13 @@ impl App {
         }
         let start = self.ym.selected.min(tracks.len() - 1);
         let is_wave = self.ym.section == YmSection::Wave;
+        let was_wave = self.ym.playing_wave;
         self.ym.playing_wave = is_wave;
+        if is_wave && !was_wave {
+            self.send_ym_wave_feedback("radioStarted", None, None);
+        }
         if is_wave {
-            let _ = self.ym_req_tx.send(YmRequest::WaveFeedback {
-                batch_id: self.ym.wave_batch_id.clone(),
-                event_type: "radioStarted".into(),
-                track_id: None,
-                total_played_seconds: None,
-            });
+            self.ym.wave_queue_id = tracks.get(start).map(|item| item.id.to_string());
         }
         let entries: Vec<_> = tracks
             .into_iter()
@@ -374,9 +371,29 @@ impl App {
             request_id,
             item: item.clone(),
         });
-        if self.ym.playing_wave && self.queue.remaining() <= 2 && !self.ym.wave_busy {
-            self.request_ym_wave(true);
+        if self.ym.playing_wave {
+            if self.ym.wave_queue_id.is_none() {
+                self.ym.wave_queue_id = Some(item.id.to_string());
+            }
+            if self.queue.remaining() <= 2 && !self.ym.wave_busy {
+                self.request_ym_wave(true);
+            }
         }
+    }
+
+    pub(super) fn send_ym_wave_feedback(
+        &self,
+        event: &str,
+        item: Option<&YmTrackItem>,
+        seconds: Option<f64>,
+    ) {
+        let batch_id = item.and_then(|item| self.ym.wave_batches.get(&item.id).cloned());
+        let _ = self.ym_req_tx.send(YmRequest::WaveFeedback {
+            batch_id,
+            event_type: event.into(),
+            track_id: item.map(|item| item.id.to_string()),
+            total_played_seconds: seconds,
+        });
     }
 
     pub fn open_ym_auth_dialog(&mut self) {
@@ -514,7 +531,8 @@ impl App {
                 YmResponse::SignedOut => {
                     self.ym.account = None;
                     self.ym.wave_tracks.clear();
-                    self.ym.wave_batch_id = None;
+                    self.ym.wave_batches.clear();
+                    self.ym.wave_queue_id = None;
                     self.ym.likes_tracks.clear();
                     self.ym.likes_loaded = false;
                     self.ym.liked_ids.clear();
@@ -565,22 +583,47 @@ impl App {
                     match result {
                         Ok((tracks, next_batch)) => {
                             self.ym.error = None;
-                            self.ym.wave_batch_id = next_batch;
                             if append {
-                                let queue_entries: Vec<_> = tracks
-                                    .iter()
-                                    .map(|item| {
-                                        (item.track_id(), QueueSource::Yandex(item.clone()))
-                                    })
-                                    .collect();
-                                self.ym.wave_tracks.extend(tracks);
-                                if self.ym.playing_wave && !queue_entries.is_empty() {
-                                    self.queue.append(queue_entries);
+                                let fresh = fresh_wave_tracks(&self.ym.wave_tracks, tracks);
+                                if fresh.is_empty() {
+                                    if self.ym.playing_wave
+                                        && self.ym.wave_empty_attempts < 2
+                                    {
+                                        self.ym.wave_empty_attempts += 1;
+                                        self.request_ym_wave(true);
+                                    }
+                                } else {
+                                    self.ym.wave_empty_attempts = 0;
+                                    if let Some(batch) = next_batch {
+                                        for track in &fresh {
+                                            self.ym
+                                                .wave_batches
+                                                .insert(track.id, batch.clone());
+                                        }
+                                    }
+                                    let queue_entries: Vec<_> = fresh
+                                        .iter()
+                                        .map(|item| {
+                                            (item.track_id(), QueueSource::Yandex(item.clone()))
+                                        })
+                                        .collect();
+                                    self.ym.wave_tracks.extend(fresh);
+                                    if self.ym.playing_wave && !queue_entries.is_empty() {
+                                        self.queue.append(queue_entries);
+                                    }
                                 }
                             } else {
+                                let tracks = fresh_wave_tracks(&[], tracks);
+                                self.ym.wave_batches.clear();
+                                if let Some(batch) = next_batch {
+                                    for track in &tracks {
+                                        self.ym.wave_batches.insert(track.id, batch.clone());
+                                    }
+                                }
                                 self.ym.wave_tracks = tracks;
                                 self.ym.selected = 0;
                                 self.ym.scroll = 0;
+                                self.ym.wave_empty_attempts = 0;
                             }
                         }
                         Err(err) => {
@@ -723,12 +766,7 @@ impl App {
                                 );
                             }
                             if self.ym.playing_wave {
-                                let _ = self.ym_req_tx.send(YmRequest::WaveFeedback {
-                                    batch_id: self.ym.wave_batch_id.clone(),
-                                    event_type: "trackStarted".into(),
-                                    track_id: Some(item.api_id()),
-                                    total_played_seconds: None,
-                                });
+                                self.send_ym_wave_feedback("trackStarted", Some(&item), None);
                             }
                             let meta = item.to_meta(
                                 stream.url,
@@ -748,6 +786,14 @@ impl App {
             }
         }
     }
+}
+
+fn fresh_wave_tracks(existing: &[YmTrackItem], incoming: Vec<YmTrackItem>) -> Vec<YmTrackItem> {
+    let mut seen: HashSet<u64> = existing.iter().map(|track| track.id).collect();
+    incoming
+        .into_iter()
+        .filter(|track| seen.insert(track.id))
+        .collect()
 }
 
 fn open_browser_url(url: &str) -> bool {
@@ -771,5 +817,33 @@ fn open_browser_url(url: &str) -> bool {
             .arg(url)
             .spawn()
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: u64) -> YmTrackItem {
+        YmTrackItem {
+            id,
+            album_id: None,
+            title: format!("Track {id}"),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration_ms: Some(180_000),
+            cover_url: None,
+            available: true,
+        }
+    }
+
+    #[test]
+    fn wave_batches_drop_tracks_that_already_exist() {
+        let existing = vec![track(1), track(2), track(3)];
+        let merged = fresh_wave_tracks(&existing, vec![track(3), track(4), track(5), track(4)]);
+        assert_eq!(
+            merged.iter().map(|track| track.id).collect::<Vec<_>>(),
+            vec![4, 5]
+        );
     }
 }

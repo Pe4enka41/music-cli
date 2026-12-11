@@ -736,6 +736,12 @@ pub fn send_wave_feedback(
         "timestamp": current_iso_timestamp(),
     });
     if let Some(obj) = payload.as_object_mut() {
+        if event_type == "radioStarted" {
+            obj.insert(
+                "from".into(),
+                serde_json::Value::String("YandexMusicDesktopAppWindows".into()),
+            );
+        }
         if let Some(id) = track_id {
             obj.insert("trackId".into(), serde_json::Value::String(id.to_string()));
         }
@@ -757,7 +763,32 @@ fn current_iso_timestamp() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default();
-    format!("{secs}")
+    iso_timestamp(secs)
+}
+
+fn iso_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 fn http_error(context: &str, status: u16) -> String {
@@ -772,6 +803,13 @@ fn http_error(context: &str, status: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_rotor_feedback_timestamps_as_iso_utc() {
+        assert_eq!(iso_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_timestamp(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(iso_timestamp(1_735_689_599), "2024-12-31T23:59:59Z");
+    }
 
     #[test]
     fn signs_download_path_like_official_client() {
