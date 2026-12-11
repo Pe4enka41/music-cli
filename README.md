@@ -245,15 +245,6 @@ cargo build --release --locked
 
 ---
 
-## Участники
-
-- [@obezglavlen](https://github.com/obezglavlen): первая версия поддержки macOS ([PR #12](https://github.com/noobsera13-hash/music-cli/pull/12))
-- [@mijock](https://github.com/mijock): исправление HTTP 403 при старте нового потока YouTube Music ([PR #15](https://github.com/noobsera13-hash/music-cli/pull/15))
-- [@vrtxm](https://github.com/vrtxm) и [@scitchy](https://github.com/scitchy): идеи и пользовательские форки для Яндекс Музыки и SoundCloud
-- [@Namilsk](https://github.com/Namilsk): помощь с пакетом Arch Linux ([PR #1](https://github.com/noobsera13-hash/music-cli/pull/1))
-
----
-
 <p align="center">
   <sub>Сделано на Rust · Распространяется под лицензией <a href="LICENSE">MIT</a></sub>
 </p>
