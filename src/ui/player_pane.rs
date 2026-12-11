@@ -24,7 +24,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(1),            // Title + quality badge
             Constraint::Length(spacer),       // Spacer
             Constraint::Length(1),            // Transport controls: -10  |◀  ▶/||  ▶|  +10
-            Constraint::Length(1),            // Like current Yandex track
             Constraint::Length(spacer),       // Spacer
             Constraint::Length(1),            // Shuffle, repeat, volume
             Constraint::Length(spacer),       // Spacer
@@ -36,16 +35,32 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     cover_pane::draw_mode_bar(frame, app, chunks[0], &buttons);
     cover_pane::draw(frame, app, chunks[1]);
     draw_track_info(frame, app, chunks[3], chunks[4]);
-    draw_controls(frame, app, chunks[6], chunks[9]);
-    draw_like_button(frame, app, chunks[7]);
-    draw_progress(frame, app, chunks[11]);
+    draw_controls(frame, app, chunks[6], chunks[8]);
+    draw_progress(frame, app, chunks[10]);
 }
 
-fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: Rect) {
+fn draw_track_info(frame: &mut Frame, app: &mut App, artist_area: Rect, title_area: Rect) {
     let (artist, title, badge) = match app.current_track() {
         Some(t) => (t.artist.as_str(), t.title.as_str(), t.quality_badge()),
         None => ("ничего не играет", "выбери трек справа", String::new()),
     };
+    let liked = app.queue.current().and_then(|entry| match &entry.source {
+        QueueSource::Yandex(item) => Some(app.ym.liked_ids.contains(&item.api_id())),
+        _ => None,
+    });
+    let like_width = if liked.is_some() { 3 } else { 0 };
+    let artist_area = Rect::new(
+        artist_area.x,
+        artist_area.y,
+        artist_area.width.saturating_sub(like_width),
+        artist_area.height,
+    );
+    let text_area = Rect::new(
+        title_area.x,
+        title_area.y,
+        title_area.width.saturating_sub(like_width),
+        title_area.height,
+    );
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -56,11 +71,11 @@ fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: 
         artist_area,
     );
 
-    let show_badge = !badge.is_empty() && cells(&badge).saturating_add(6) <= title_area.width;
+    let show_badge = !badge.is_empty() && cells(&badge).saturating_add(6) <= text_area.width;
     let title_width = if show_badge {
-        title_area.width - cells(&badge) - 2
+        text_area.width - cells(&badge) - 2
     } else {
-        title_area.width
+        text_area.width
     };
     let mut spans = vec![Span::styled(
         fit_cells(title, title_width),
@@ -77,8 +92,33 @@ fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: 
     }
     frame.render_widget(
         Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
-        title_area,
+        text_area,
     );
+
+    if let Some(liked) = liked
+        && title_area.width >= 3
+    {
+        let rect = Rect::new(
+            title_area.x + title_area.width.saturating_sub(3),
+            title_area.y,
+            3,
+            1,
+        );
+        app.hitboxes.add(rect, HitAction::YmLikeCurrent);
+        let style = if liked {
+            Style::default()
+                .fg(Color::Rgb(235, 90, 120))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Rgb(150, 160, 178))
+        };
+        frame.render_widget(
+            Paragraph::new(if liked { "❤" } else { "♡" })
+                .style(style)
+                .alignment(Alignment::Center),
+            rect,
+        );
+    }
 }
 
 fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rect) {
@@ -155,37 +195,6 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
     );
 
     draw_aux_controls(frame, app, aux_area, &icons);
-}
-
-fn draw_like_button(frame: &mut Frame, app: &mut App, area: Rect) {
-    let Some(entry) = app.queue.current() else {
-        return;
-    };
-    let QueueSource::Yandex(item) = &entry.source else {
-        return;
-    };
-    let liked = app.ym.liked_ids.contains(&item.api_id());
-    let style = if liked {
-        Style::default()
-            .fg(Color::Rgb(235, 90, 120))
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::Rgb(150, 160, 178))
-    };
-    let width = area.width.min(5);
-    let rect = Rect::new(
-        area.x + area.width.saturating_sub(width) / 2,
-        area.y,
-        width,
-        1,
-    );
-    app.hitboxes.add(rect, HitAction::YmLikeCurrent);
-    frame.render_widget(
-        Paragraph::new(if liked { "♥" } else { "♡" })
-            .style(style)
-            .alignment(Alignment::Center),
-        rect,
-    );
 }
 
 const AUX_GAP: u16 = 2;
