@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="music-cli, Windows-only fork" width="100%" />
-</p>
-
 > [!IMPORTANT]
 > **Это форк.** Оригинальный проект: [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli).
 > Форк работает только в Windows (x64 и x86). Системный TLS заменяет rustls, а проверка yt-dlp учитывает медленный старт. Потоки YouTube и радио работают в сетях с DPI. Библиотека показывает реальный битрейт, имена скачанных файлов не дублируют исполнителя.
