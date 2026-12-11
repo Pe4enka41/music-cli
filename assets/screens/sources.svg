@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="100%" role="img" aria-label="Пять источников музыки сходятся в один интерфейс и выводятся через WASAPI">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2E3B4A"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="560" rx="16" fill="#0D1117"/>
+  <rect x="0.5" y="0.5" width="1199" height="559" rx="16" fill="none" stroke="#1F2A36"/>
+  <text x="48" y="64" font-family="JetBrains Mono, Consolas, 'Courier New', monospace" font-size="30" font-weight="600" fill="#E6EDF3">Пять источников, один вывод</text>
+  <text x="48" y="96" font-family="JetBrains Mono, Consolas, 'Courier New', monospace" font-size="16" fill="#8B98A5">Локальная библиотека и четыре сервиса играют через один интерфейс</text>
+
+  <g font-family="JetBrains Mono, Consolas, 'Courier New', monospace">
+    <rect x="48" y="136" width="300" height="62" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="68" y="163" font-size="16" fill="#E6EDF3">Локальная библиотека</text>
+    <text x="68" y="184" font-size="13" fill="#8B98A5">FLAC · ALAC · WAV · MP3 · OGG</text>
+
+    <rect x="48" y="214" width="300" height="62" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="68" y="241" font-size="16" fill="#E6EDF3">YouTube Music</text>
+    <text x="68" y="262" font-size="13" fill="#8B98A5">каталог, волна, скачивание</text>
+
+    <rect x="48" y="292" width="300" height="62" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="68" y="319" font-size="16" fill="#E6EDF3">Радио</text>
+    <text x="68" y="340" font-size="13" fill="#8B98A5">radio-browser.info, 21 станция</text>
+
+    <rect x="48" y="370" width="300" height="62" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="68" y="397" font-size="16" fill="#E6EDF3">Яндекс Музыка</text>
+    <text x="68" y="418" font-size="13" fill="#8B98A5">поиск, волна, лайки</text>
+
+    <rect x="48" y="448" width="300" height="62" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="68" y="475" font-size="16" fill="#E6EDF3">SoundCloud</text>
+    <text x="68" y="496" font-size="13" fill="#8B98A5">поиск, стриминг, лайки</text>
+  </g>
+
+  <g stroke="#2E3B4A" stroke-width="1.5" fill="none">
+    <path d="M348 167 L 400 167"/>
+    <path d="M348 245 L 400 245"/>
+    <path d="M348 323 L 400 323"/>
+    <path d="M348 401 L 400 401"/>
+    <path d="M348 479 L 400 479"/>
+    <path d="M400 167 L 400 479"/>
+  </g>
+  <path d="M400 315 L 440 315" stroke="#2E3B4A" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <rect x="440" y="230" width="300" height="170" rx="12" fill="#102019" stroke="#3FE0A8"/>
+  <text x="590" y="292" text-anchor="middle" font-family="JetBrains Mono, Consolas, 'Courier New', monospace" font-size="30" font-weight="600" fill="#3FE0A8">music-cli</text>
+  <text x="590" y="322" text-anchor="middle" font-family="JetBrains Mono, Consolas, 'Courier New', monospace" font-size="14" fill="#8B98A5">терминальный интерфейс</text>
+  <text x="590" y="346" text-anchor="middle" font-family="JetBrains Mono, Consolas, 'Courier New', monospace" font-size="13" fill="#8B98A5">ratatui · Rust</text>
+
+  <g stroke="#2E3B4A" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
+    <path d="M740 292 L 820 288"/>
+    <path d="M740 340 L 820 384"/>
+  </g>
+
+  <g font-family="JetBrains Mono, Consolas, 'Courier New', monospace">
+    <rect x="820" y="250" width="332" height="76" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="840" y="279" font-size="16" fill="#E6EDF3">WASAPI Shared</text>
+    <text x="840" y="302" font-size="13" fill="#8B98A5">системный микс</text>
+
+    <rect x="820" y="346" width="332" height="76" rx="10" fill="#111923" stroke="#1F2A36"/>
+    <text x="840" y="375" font-size="16" fill="#E6EDF3">WASAPI Exclusive</text>
+    <text x="840" y="398" font-size="13" fill="#8B98A5">выбор ЦАП, событийный режим</text>
+
+    <text x="48" y="540" font-size="13" fill="#8B98A5">Локальные файлы не перекодируются · сеть идёт через системный TLS Windows</text>
+  </g>
+</svg>
