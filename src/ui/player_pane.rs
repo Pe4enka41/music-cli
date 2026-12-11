@@ -1,5 +1,4 @@
 use crate::app::App;
-use crate::core::queue::QueueSource;
 use crate::core::types::{RepeatMode, TransportState, format_time_ms};
 use crate::ui::cover_pane;
 use crate::ui::hitboxes::HitAction;
@@ -39,28 +38,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_progress(frame, app, chunks[10]);
 }
 
-fn draw_track_info(frame: &mut Frame, app: &mut App, artist_area: Rect, title_area: Rect) {
+fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: Rect) {
     let (artist, title, badge) = match app.current_track() {
         Some(t) => (t.artist.as_str(), t.title.as_str(), t.quality_badge()),
         None => ("ничего не играет", "выбери трек справа", String::new()),
     };
-    let liked = app.queue.current().and_then(|entry| match &entry.source {
-        QueueSource::Yandex(item) => Some(app.ym.liked_ids.contains(&item.api_id())),
-        _ => None,
-    });
-    let like_width = if liked.is_some() { 3 } else { 0 };
-    let artist_area = Rect::new(
-        artist_area.x,
-        artist_area.y,
-        artist_area.width.saturating_sub(like_width),
-        artist_area.height,
-    );
-    let text_area = Rect::new(
-        title_area.x,
-        title_area.y,
-        title_area.width.saturating_sub(like_width),
-        title_area.height,
-    );
 
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -71,11 +53,11 @@ fn draw_track_info(frame: &mut Frame, app: &mut App, artist_area: Rect, title_ar
         artist_area,
     );
 
-    let show_badge = !badge.is_empty() && cells(&badge).saturating_add(6) <= text_area.width;
+    let show_badge = !badge.is_empty() && cells(&badge).saturating_add(6) <= title_area.width;
     let title_width = if show_badge {
-        text_area.width - cells(&badge) - 2
+        title_area.width - cells(&badge) - 2
     } else {
-        text_area.width
+        title_area.width
     };
     let mut spans = vec![Span::styled(
         fit_cells(title, title_width),
@@ -92,33 +74,8 @@ fn draw_track_info(frame: &mut Frame, app: &mut App, artist_area: Rect, title_ar
     }
     frame.render_widget(
         Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
-        text_area,
+        title_area,
     );
-
-    if let Some(liked) = liked
-        && title_area.width >= 3
-    {
-        let rect = Rect::new(
-            title_area.x + title_area.width.saturating_sub(3),
-            title_area.y,
-            3,
-            1,
-        );
-        app.hitboxes.add(rect, HitAction::YmLikeCurrent);
-        let style = if liked {
-            Style::default()
-                .fg(Color::Rgb(235, 90, 120))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Rgb(150, 160, 178))
-        };
-        frame.render_widget(
-            Paragraph::new(if liked { "❤" } else { "♡" })
-                .style(style)
-                .alignment(Alignment::Center),
-            rect,
-        );
-    }
 }
 
 fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rect) {

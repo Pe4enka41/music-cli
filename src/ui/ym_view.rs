@@ -228,12 +228,10 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
         .map(|(idx, track)| {
             let is_sel = idx == app.ym.selected;
             let is_playing = playing_id == Some(track.track_id());
-            let liked = app.ym.liked_ids.contains(&track.api_id());
             let dur = track
                 .duration_ms
                 .map(format_time_ms)
                 .unwrap_or_else(|| "--:--".into());
-            let heart = if liked { " ♥" } else { "" };
             let prefix = if is_playing {
                 "▶ "
             } else if is_sel {
@@ -244,7 +242,7 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
             let label = format!("{} — {}", track.artist, track.title);
             let avail_w = area
                 .width
-                .saturating_sub(cells(&dur).saturating_add(cells(heart)).saturating_add(4))
+                .saturating_sub(cells(&dur).saturating_add(4))
                 .max(8);
             let text = fit_cells(&label, avail_w).to_owned();
             let style = if is_playing {
@@ -264,7 +262,7 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
                 Span::styled(prefix, style),
                 Span::styled(text, style),
                 Span::styled(
-                    format!(" {dur}{heart}"),
+                    format!(" {dur}"),
                     Style::default().fg(Color::Rgb(120, 130, 148)),
                 ),
             ]))
@@ -471,7 +469,9 @@ mod tests {
     use crate::core::types::SourceTab;
     use crate::core::ym::model::{YmAccountInfo, YmPlaylist, YmTrackItem};
     use crate::ui::hitboxes::HitAction;
-    use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -541,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn yandex_heart_toggles_the_playing_track() {
+    fn yandex_b_key_toggles_the_selected_track() {
         let (mut app, _commands, _events) = App::for_test(AppConfig::default());
         app.active_tab = SourceTab::Yandex;
         app.ym.section = YmSection::Search;
@@ -552,11 +552,10 @@ mod tests {
             has_plus: true,
         });
         app.ym.search_tracks = vec![track(21)];
-        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-        draw(&mut app, &mut terminal);
-        click(&mut app, &HitAction::YmRow(0));
-        draw(&mut app, &mut terminal);
-        click(&mut app, &HitAction::YmLikeCurrent);
+        crate::ui::input::handle_event(
+            &mut app,
+            Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)),
+        );
         assert!(app.ym.like_req.is_some());
     }
 }

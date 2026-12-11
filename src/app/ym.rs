@@ -266,17 +266,6 @@ impl App {
         self.toggle_ym_like_item(item);
     }
 
-    pub fn toggle_ym_like_current(&mut self) {
-        let item = self.queue.current().and_then(|entry| match &entry.source {
-            QueueSource::Yandex(item) => Some(item.clone()),
-            _ => None,
-        });
-        match item {
-            Some(item) => self.toggle_ym_like_item(item),
-            None => self.set_status("Сейчас играет не трек Яндекс Музыки"),
-        }
-    }
-
     fn toggle_ym_like_item(&mut self, item: YmTrackItem) {
         if self.ym.account.is_none() {
             self.set_status("Войди в Яндекс Музыку (L), чтобы ставить лайки");

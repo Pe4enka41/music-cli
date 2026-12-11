@@ -29,7 +29,6 @@ pub enum HitAction {
     Tab(SourceTab),
     YmSection(crate::core::ym::model::YmSection),
     YmRow(usize),
-    YmLikeCurrent,
     YmAccount,
     YmRefresh,
     YmBack,

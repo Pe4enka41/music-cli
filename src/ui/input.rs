@@ -563,7 +563,6 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 app.ym.selected = index;
                 app.ym_activate();
             }
-            HitAction::YmLikeCurrent => app.toggle_ym_like_current(),
             HitAction::YmAccount => app.open_ym_auth_dialog(),
             HitAction::YmRefresh => app.ym_refresh(),
             HitAction::YmBack => app.ym_back(),
