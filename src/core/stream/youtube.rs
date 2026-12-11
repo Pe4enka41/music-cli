@@ -292,6 +292,25 @@ pub fn spawn_resolver(name: &str, responses: Sender<ResolveResponse>) -> Sender<
     tx
 }
 
+fn resolve_args(url: &str, signed_in: bool) -> Vec<String> {
+    let mut args = vec!["--skip-download".to_string()];
+    // Explicit player clients do not support cookies: yt-dlp skips them and
+    // fails with an internal `new_player_ytcfg` error. Let the helper pick
+    // cookie-capable clients by itself whenever an account session exists.
+    if !signed_in {
+        args.push("--extractor-args".into());
+        args.push("youtube:player_client=android_vr,ios,web,default".into());
+    }
+    args.extend([
+        "-f".to_string(),
+        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio".to_string(),
+        "--print".to_string(),
+        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j".to_string(),
+        url.to_string(),
+    ]);
+    args
+}
+
 fn yt_resolve(
     item: &YtTrackItem,
     force_refresh: bool,
@@ -359,17 +378,8 @@ fn yt_resolve(
     };
 
     let url = format!("https://music.youtube.com/watch?v={}", item.id);
-    let args = [
-        "--skip-download",
-        "--extractor-args",
-        // Preserve the helper's compatible clients in the same process.
-        "youtube:player_client=android_vr,ios,web,default",
-        "-f",
-        "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
-        "--print",
-        "%(.{url,ext,protocol,http_headers,duration,thumbnail,artist,uploader,title})j",
-        url.as_str(),
-    ];
+    let args = resolve_args(&url, session.cookies().is_some());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
     let out = run_yt_dlp_with_auth(&helper, &args, session, deadline, &cancelled)?;
 
@@ -633,6 +643,26 @@ mod tests {
         let file = fixture.file("existing.txt", b"keep");
         assert!(prepare_destination(&file).is_err());
         assert_eq!(std::fs::read(file).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn resolve_args_leave_client_selection_to_yt_dlp_when_signed_in() {
+        let url = "https://music.youtube.com/watch?v=SampleID001";
+        let guest = resolve_args(url, false);
+        assert!(guest.iter().any(|arg| arg == "--extractor-args"));
+        assert!(
+            guest
+                .iter()
+                .any(|arg| arg == "youtube:player_client=android_vr,ios,web,default")
+        );
+        let signed = resolve_args(url, true);
+        assert!(!signed.iter().any(|arg| arg == "--extractor-args"));
+        assert!(!signed.iter().any(|arg| arg.contains("player_client")));
+        for args in [&guest, &signed] {
+            assert!(args.iter().any(|arg| arg == "--skip-download"));
+            assert!(args.iter().any(|arg| arg == "--print"));
+            assert_eq!(args.last().map(String::as_str), Some(url));
+        }
     }
 
     fn source(url: &str) -> ResolvedSource {

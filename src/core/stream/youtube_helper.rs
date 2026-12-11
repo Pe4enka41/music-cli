@@ -27,6 +27,8 @@ pub enum HelperError {
     Format,
     Network,
     RateLimited,
+    Forbidden,
+    Client,
     Destination,
     Failed,
 }
@@ -53,6 +55,10 @@ impl HelperError {
                 "Сетевой сбой при запросе YouTube. Проверь соединение и повтори попытку"
             }
             Self::RateLimited => "YouTube ограничил частоту запросов. Попробуй позже",
+            Self::Forbidden => {
+                "YouTube отклонил ссылку на аудио. Повтори попытку или переимпортируй cookies"
+            }
+            Self::Client => "yt-dlp не подобрал клиента YouTube. Повтори попытку",
             Self::Destination => "Не удалось записать файл. Выбери доступную папку",
             Self::Failed => "yt-dlp не получил доступ к аудио. Повтори попытку",
         }
@@ -484,6 +490,14 @@ fn classify(stderr: &str, runtime: bool) -> HelperError {
         HelperError::CookiesExpired
     } else if has(&["http error 429", "too many requests"]) {
         HelperError::RateLimited
+    } else if has(&["new_player_ytcfg"]) {
+        HelperError::Client
+    } else if has(&[
+        "http error 403",
+        "forbidden",
+        "unable to download video data",
+    ]) {
+        HelperError::Forbidden
     } else if has(&[
         "permission denied",
         "unable to open for writing",
@@ -621,6 +635,14 @@ pub(crate) mod tests {
             ("Requested format is not available", HelperError::Format),
             ("Connection reset", HelperError::Network),
             ("HTTP Error 429", HelperError::RateLimited),
+            (
+                "unable to download video data: HTTP Error 403: Forbidden",
+                HelperError::Forbidden,
+            ),
+            (
+                "cannot access local variable new_player_ytcfg where it is not associated with a value",
+                HelperError::Client,
+            ),
             ("cookies are no longer valid", HelperError::CookiesExpired),
         ]
         .into_iter()

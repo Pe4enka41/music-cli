@@ -183,8 +183,8 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         "F7 плейлисты"
     };
     let label_width = icons::cells(label);
-    if area.width >= 37 + label_width + width {
-        let rect = Rect::new(area.x + 35, area.y, label_width, 1);
+    if area.width >= 64 + label_width + width {
+        let rect = Rect::new(area.x + 62, area.y, label_width, 1);
         frame.render_widget(Paragraph::new(label).style(dim), rect);
         app.hitboxes
             .add(rect, HitAction::Playlists(playlists::Action::Toggle));
@@ -391,3 +391,25 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         ])
         .split(vert[1])[1]
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use crate::config::AppConfig;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn header_keeps_playlists_clear_of_the_soundcloud_tab() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| super::draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let line: String = (0..80).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(line.contains("4 яндекс"), "{line}");
+        assert!(line.contains("5 soundcloud"), "{line}");
+        assert!(line.contains("F7 плейлисты"), "{line}");
+        assert!(!line.contains("плейлисты5"), "{line}");
+    }
+}
+
