@@ -440,6 +440,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('l' | 'L') if app.active_tab == SourceTab::SoundCloud => {
             app.open_sc_auth_dialog();
         }
+        KeyCode::Char('b' | 'B')
+            if app.active_tab == SourceTab::Yandex && app.view_mode == PlayerView::Split =>
+        {
+            app.toggle_ym_like()
+        }
         KeyCode::Char('b') | KeyCode::Char('B') => app.toggle_favorite_radio(),
         KeyCode::Char('s') => app.cycle_sort(false),
         KeyCode::Char('S') => app.cycle_sort(true),
@@ -526,6 +531,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             HitAction::Volume => app.adjust_volume(-0.05 * scroll as f32),
             HitAction::TrackList => app.move_active_list(scroll * 3),
             HitAction::YtmCard(..) => app.ytm_move_grid(0, scroll),
+            HitAction::YmRow(_) => app.move_ym_selection(scroll * 3),
             _ => {}
         }
         app.hitboxes.invalidate();
@@ -553,6 +559,14 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             }
             HitAction::Tab(tab) => app.switch_tab(tab),
             HitAction::YmSection(section) => app.set_ym_section(section),
+            HitAction::YmRow(index) => {
+                app.ym.selected = index;
+                app.ym_activate();
+            }
+            HitAction::YmLikeCurrent => app.toggle_ym_like_current(),
+            HitAction::YmAccount => app.open_ym_auth_dialog(),
+            HitAction::YmRefresh => app.ym_refresh(),
+            HitAction::YmBack => app.ym_back(),
             HitAction::ScSection(section) => app.set_sc_section(section),
             HitAction::LocalTab(view) => app.switch_local_view(view),
             HitAction::LocalBreadcrumb(depth) => app.go_to_local_depth(depth),

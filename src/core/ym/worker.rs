@@ -39,6 +39,11 @@ pub enum YmRequest {
     LoadLikes {
         request_id: RequestId,
     },
+    SetLike {
+        request_id: RequestId,
+        track_id: String,
+        liked: bool,
+    },
     LoadPlaylists {
         request_id: RequestId,
     },
@@ -78,6 +83,12 @@ pub enum YmResponse {
     LikesResults {
         request_id: RequestId,
         result: Result<Vec<YmTrackItem>, String>,
+    },
+    LikeChanged {
+        request_id: RequestId,
+        track_id: String,
+        liked: bool,
+        result: Result<(), String>,
     },
     PlaylistsResults {
         request_id: RequestId,
@@ -273,6 +284,25 @@ fn run_worker(config_dir: PathBuf, req_rx: Receiver<YmRequest>, res_tx: Sender<Y
                     Err(err) => Err(err),
                 };
                 let _ = res_tx.send(YmResponse::LikesResults { request_id, result });
+            }
+            YmRequest::SetLike {
+                request_id,
+                track_id,
+                liked,
+            } => {
+                sync_token_from_store(&store, &mut token, &mut account);
+                let result = match ensure_uid(&agent, &store, &mut token, &mut account) {
+                    Ok((uid, tok)) => {
+                        api::set_track_liked(&agent, uid, &tok, &track_id, liked)
+                    }
+                    Err(err) => Err(err),
+                };
+                let _ = res_tx.send(YmResponse::LikeChanged {
+                    request_id,
+                    track_id,
+                    liked,
+                    result,
+                });
             }
             YmRequest::LoadPlaylists { request_id } => {
                 sync_token_from_store(&store, &mut token, &mut account);

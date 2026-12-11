@@ -609,6 +609,40 @@ pub fn fetch_likes_tracks(
     fetch_tracks(agent, &ids, token)
 }
 
+pub fn set_track_liked(
+    agent: &ureq::Agent,
+    uid: u64,
+    token: &str,
+    track_id: &str,
+    liked: bool,
+) -> Result<(), String> {
+    let action = if liked { "add-multiple" } else { "remove" };
+    let mut url = url::Url::parse(&format!("{API}/users/{uid}/likes/tracks/{action}"))
+        .map_err(|_| "Некорректный адрес лайков Яндекс Музыки")?;
+    url.query_pairs_mut().append_pair("track-ids", track_id);
+    let response = agent
+        .post(url.as_str())
+        .header("Authorization", &format!("OAuth {token}"))
+        .header("Accept", "application/json")
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send_json(&serde_json::json!({}))
+        .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(http_error(
+            if liked {
+                "Лайк Яндекс Музыки"
+            } else {
+                "Снятие лайка Яндекс Музыки"
+            },
+            status,
+        ));
+    }
+    Ok(())
+}
+
 // ----- My Wave (Rotor station) ----------------------------------------------
 
 #[derive(Deserialize)]

@@ -5,6 +5,7 @@ use crate::core::types::{Playable, RequestId, SourceTab};
 use crate::core::ym::model::{DeviceCode, YmAccountInfo, YmPlaylist, YmSection, YmTrackItem};
 use crate::core::ym::worker::{YmRequest, YmResponse};
 use crate::ui::text_input::TextField;
+use std::collections::HashSet;
 
 pub enum YmAuthDialog {
     DeviceCode {
@@ -39,6 +40,8 @@ pub struct YmState {
     pub likes_loaded: bool,
     pub likes_busy: bool,
     pub likes_req: Option<RequestId>,
+    pub liked_ids: HashSet<String>,
+    pub like_req: Option<(RequestId, YmTrackItem, bool)>,
 
     pub playlists: Vec<YmPlaylist>,
     pub playlists_loaded: bool,
@@ -114,6 +117,9 @@ impl App {
     }
 
     pub fn set_ym_section(&mut self, section: YmSection) {
+        if section == YmSection::Search {
+            self.search_focused = true;
+        }
         if self.ym.section == section {
             if section == YmSection::Playlists && self.ym.open_playlist.is_some() {
                 self.ym.open_playlist = None;
@@ -247,6 +253,56 @@ impl App {
         self.ym.likes_busy = true;
         self.ym.likes_req = Some(request_id);
         let _ = self.ym_req_tx.send(YmRequest::LoadLikes { request_id });
+    }
+
+    pub fn toggle_ym_like(&mut self) {
+        let Some(item) = self
+            .ym
+            .current_tracks()
+            .and_then(|tracks| tracks.get(self.ym.selected))
+            .cloned()
+        else {
+            self.set_status("Выбери трек в Яндекс Музыке");
+            return;
+        };
+        self.toggle_ym_like_item(item);
+    }
+
+    pub fn toggle_ym_like_current(&mut self) {
+        let item = self.queue.current().and_then(|entry| match &entry.source {
+            QueueSource::Yandex(item) => Some(item.clone()),
+            _ => None,
+        });
+        match item {
+            Some(item) => self.toggle_ym_like_item(item),
+            None => self.set_status("Сейчас играет не трек Яндекс Музыки"),
+        }
+    }
+
+    fn toggle_ym_like_item(&mut self, item: YmTrackItem) {
+        if self.ym.account.is_none() {
+            self.set_status("Войди в Яндекс Музыку (L), чтобы ставить лайки");
+            return;
+        }
+        if self.ym.like_req.is_some() {
+            self.set_status("Лайк уже меняется");
+            return;
+        }
+        let liked = self.ym.section == YmSection::Likes
+            || self.ym.liked_ids.contains(&item.api_id());
+        let target = !liked;
+        let request_id = self.alloc_req();
+        self.set_status(format!(
+            "{}: {}",
+            if target { "Ставлю лайк" } else { "Снимаю лайк" },
+            item.title
+        ));
+        self.ym.like_req = Some((request_id, item.clone(), target));
+        let _ = self.ym_req_tx.send(YmRequest::SetLike {
+            request_id,
+            track_id: item.api_id(),
+            liked: target,
+        });
     }
 
     fn request_ym_playlists(&mut self) {
@@ -414,6 +470,10 @@ impl App {
         while let Ok(response) = self.ym_res_rx.try_recv() {
             match response {
                 YmResponse::SessionRestored(account) => {
+                    if account.is_none() {
+                        self.ym.liked_ids.clear();
+                        self.ym.like_req = None;
+                    }
                     self.ym.account = account;
                     if self.active_tab == SourceTab::Yandex {
                         self.load_ym_section_if_needed();
@@ -442,6 +502,8 @@ impl App {
                     self.ym.auth_dialog = None;
                     self.ym.error = None;
                     self.ym.likes_loaded = false;
+                    self.ym.liked_ids.clear();
+                    self.ym.like_req = None;
                     self.ym.playlists_loaded = false;
                     self.hitboxes.invalidate();
                     self.set_status(format!("Яндекс Музыка: вошли как {label}{plus}"));
@@ -455,6 +517,8 @@ impl App {
                     self.ym.wave_batch_id = None;
                     self.ym.likes_tracks.clear();
                     self.ym.likes_loaded = false;
+                    self.ym.liked_ids.clear();
+                    self.ym.like_req = None;
                     self.ym.playlists.clear();
                     self.ym.playlists_loaded = false;
                     self.ym.open_playlist = None;
@@ -534,6 +598,8 @@ impl App {
                         Ok(tracks) => {
                             self.ym.error = None;
                             self.ym.likes_loaded = true;
+                            self.ym.liked_ids =
+                                tracks.iter().map(YmTrackItem::api_id).collect();
                             self.ym.likes_tracks = tracks;
                             self.ym.clamp_selection();
                         }
@@ -541,6 +607,49 @@ impl App {
                             self.ym.error = Some(err.clone());
                             self.set_status(err);
                         }
+                    }
+                }
+                YmResponse::LikeChanged {
+                    request_id,
+                    track_id,
+                    liked,
+                    result,
+                } => {
+                    let Some((pending_id, item, _)) = self.ym.like_req.as_ref() else {
+                        continue;
+                    };
+                    if *pending_id != request_id {
+                        continue;
+                    }
+                    let item = item.clone();
+                    self.ym.like_req = None;
+                    match result {
+                        Ok(()) => {
+                            if liked {
+                                self.ym.liked_ids.insert(track_id.clone());
+                                if self.ym.likes_loaded
+                                    && !self
+                                        .ym
+                                        .likes_tracks
+                                        .iter()
+                                        .any(|track| track.api_id() == track_id)
+                                {
+                                    self.ym.likes_tracks.insert(0, item.clone());
+                                }
+                            } else {
+                                self.ym.liked_ids.remove(&track_id);
+                                self.ym
+                                    .likes_tracks
+                                    .retain(|track| track.api_id() != track_id);
+                                self.ym.clamp_selection();
+                            }
+                            self.set_status(format!(
+                                "{}: {}",
+                                if liked { "Лайк поставлен" } else { "Лайк снят" },
+                                item.title
+                            ));
+                        }
+                        Err(err) => self.set_status(err),
                     }
                 }
                 YmResponse::PlaylistsResults { request_id, result } => {

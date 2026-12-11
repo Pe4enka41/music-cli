@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::core::queue::QueueSource;
 use crate::core::types::{RepeatMode, TransportState, format_time_ms};
 use crate::ui::cover_pane;
 use crate::ui::hitboxes::HitAction;
@@ -23,6 +24,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(1),            // Title + quality badge
             Constraint::Length(spacer),       // Spacer
             Constraint::Length(1),            // Transport controls: -10  |◀  ▶/||  ▶|  +10
+            Constraint::Length(1),            // Like current Yandex track
             Constraint::Length(spacer),       // Spacer
             Constraint::Length(1),            // Shuffle, repeat, volume
             Constraint::Length(spacer),       // Spacer
@@ -34,8 +36,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     cover_pane::draw_mode_bar(frame, app, chunks[0], &buttons);
     cover_pane::draw(frame, app, chunks[1]);
     draw_track_info(frame, app, chunks[3], chunks[4]);
-    draw_controls(frame, app, chunks[6], chunks[8]);
-    draw_progress(frame, app, chunks[10]);
+    draw_controls(frame, app, chunks[6], chunks[9]);
+    draw_like_button(frame, app, chunks[7]);
+    draw_progress(frame, app, chunks[11]);
 }
 
 fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: Rect) {
@@ -152,6 +155,37 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
     );
 
     draw_aux_controls(frame, app, aux_area, &icons);
+}
+
+fn draw_like_button(frame: &mut Frame, app: &mut App, area: Rect) {
+    let Some(entry) = app.queue.current() else {
+        return;
+    };
+    let QueueSource::Yandex(item) = &entry.source else {
+        return;
+    };
+    let liked = app.ym.liked_ids.contains(&item.api_id());
+    let style = if liked {
+        Style::default()
+            .fg(Color::Rgb(235, 90, 120))
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Rgb(150, 160, 178))
+    };
+    let width = area.width.min(5);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y,
+        width,
+        1,
+    );
+    app.hitboxes.add(rect, HitAction::YmLikeCurrent);
+    frame.render_widget(
+        Paragraph::new(if liked { "♥" } else { "♡" })
+            .style(style)
+            .alignment(Alignment::Center),
+        rect,
+    );
 }
 
 const AUX_GAP: u16 = 2;

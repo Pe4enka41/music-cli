@@ -63,6 +63,49 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
             account_status_line(app)
         };
         frame.render_widget(Paragraph::new(line), info_area);
+
+        let account = app
+            .ym
+            .account
+            .as_ref()
+            .map(|account| (account.display_name.clone(), account.has_plus));
+        if app.ym.section == YmSection::Playlists && app.ym.open_playlist.is_some() {
+            let width = cells("← Esc ").min(info_area.width);
+            app.hitboxes.add(
+                Rect::new(info_area.x, info_area.y, width, 1),
+                HitAction::YmBack,
+            );
+        } else if let Some((name, has_plus)) = account {
+            let plus = if has_plus {
+                " · Плюс"
+            } else {
+                " · без Плюса"
+            };
+            let label = format!("Аккаунт: {name}{plus}");
+            let width = cells(&label).min(info_area.width);
+            app.hitboxes.add(
+                Rect::new(info_area.x, info_area.y, width, 1),
+                HitAction::YmAccount,
+            );
+            let hint = "  · L: аккаунт · B: лайк · F5: обновить";
+            let refresh_width = cells("F5: обновить");
+            let start = info_area
+                .x
+                .saturating_add(cells(&format!("{label}{hint}")).saturating_sub(refresh_width));
+            if start < info_area.right() {
+                app.hitboxes.add(
+                    Rect::new(start, info_area.y, refresh_width, 1).intersection(info_area),
+                    HitAction::YmRefresh,
+                );
+            }
+        } else {
+            let text = "Не выполнен вход · L: войти (код или токен) · / поиск работает и без входа";
+            let width = cells(text).min(info_area.width);
+            app.hitboxes.add(
+                Rect::new(info_area.x, info_area.y, width, 1),
+                HitAction::YmAccount,
+            );
+        }
     }
 
     if area.height == 0 {
@@ -140,12 +183,24 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
             .with_offset(app.ym.scroll);
         frame.render_stateful_widget(List::new(items), area, &mut state);
         app.ym.scroll = state.offset();
+        let count = app.ym.playlists.len();
+        for row in 0..usize::from(area.height) {
+            let idx = app.ym.scroll + row;
+            if idx >= count {
+                break;
+            }
+            app.hitboxes.add(
+                Rect::new(area.x, area.y + row as u16, area.width, 1),
+                HitAction::YmRow(idx),
+            );
+        }
         return;
     }
 
     let Some(tracks) = app.ym.current_tracks() else {
         return;
     };
+    let count = tracks.len();
     if tracks.is_empty() {
         let msg = match app.ym.section {
             YmSection::Search => "Введи запрос через / и нажми Enter для поиска в Яндекс Музыке.",
@@ -173,10 +228,12 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
         .map(|(idx, track)| {
             let is_sel = idx == app.ym.selected;
             let is_playing = playing_id == Some(track.track_id());
+            let liked = app.ym.liked_ids.contains(&track.api_id());
             let dur = track
                 .duration_ms
                 .map(format_time_ms)
                 .unwrap_or_else(|| "--:--".into());
+            let heart = if liked { " ♥" } else { "" };
             let prefix = if is_playing {
                 "▶ "
             } else if is_sel {
@@ -187,7 +244,7 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
             let label = format!("{} — {}", track.artist, track.title);
             let avail_w = area
                 .width
-                .saturating_sub(cells(&dur).saturating_add(4))
+                .saturating_sub(cells(&dur).saturating_add(cells(heart)).saturating_add(4))
                 .max(8);
             let text = fit_cells(&label, avail_w).to_owned();
             let style = if is_playing {
@@ -207,7 +264,7 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
                 Span::styled(prefix, style),
                 Span::styled(text, style),
                 Span::styled(
-                    format!(" {dur}"),
+                    format!(" {dur}{heart}"),
                     Style::default().fg(Color::Rgb(120, 130, 148)),
                 ),
             ]))
@@ -219,6 +276,16 @@ pub fn draw_ym_list(frame: &mut Frame, app: &mut App, mut area: Rect) {
         .with_offset(app.ym.scroll);
     frame.render_stateful_widget(List::new(items), area, &mut state);
     app.ym.scroll = state.offset();
+    for row in 0..usize::from(area.height) {
+        let idx = app.ym.scroll + row;
+        if idx >= count {
+            break;
+        }
+        app.hitboxes.add(
+            Rect::new(area.x, area.y + row as u16, area.width, 1),
+            HitAction::YmRow(idx),
+        );
+    }
 }
 
 fn account_status_line(app: &App) -> Line<'static> {
@@ -235,7 +302,7 @@ fn account_status_line(app: &App) -> Line<'static> {
                 Style::default().fg(Color::Green),
             ),
             Span::styled(
-                "  · L: аккаунт · F5: обновить",
+                "  · L: аккаунт · B: лайк · F5: обновить",
                 Style::default().fg(Color::Rgb(120, 130, 148)),
             ),
         ])
@@ -395,3 +462,102 @@ pub fn draw_ym_auth_dialog(frame: &mut Frame, app: &App, area: Rect) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::config::AppConfig;
+    use crate::core::types::SourceTab;
+    use crate::core::ym::model::{YmAccountInfo, YmPlaylist, YmTrackItem};
+    use crate::ui::hitboxes::HitAction;
+    use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn draw(app: &mut App, terminal: &mut Terminal<TestBackend>) {
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+    }
+
+    fn click(app: &mut App, action: &HitAction) {
+        let rect = app.hitboxes.target(action).unwrap().rect;
+        crate::ui::input::handle_event(
+            app,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+        );
+    }
+
+    fn track(id: u64) -> YmTrackItem {
+        YmTrackItem {
+            id,
+            album_id: None,
+            title: format!("Track {id}"),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration_ms: Some(180_000),
+            cover_url: None,
+            available: true,
+        }
+    }
+
+    #[test]
+    fn yandex_search_tab_focuses_the_field_and_rows_start_tracks() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.active_tab = SourceTab::Yandex;
+        app.ym.search_tracks = vec![track(11), track(12)];
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        draw(&mut app, &mut terminal);
+
+        click(&mut app, &HitAction::YmSection(YmSection::Search));
+        assert_eq!(app.ym.section, YmSection::Search);
+        assert!(app.search_focused);
+
+        draw(&mut app, &mut terminal);
+        click(&mut app, &HitAction::YmRow(1));
+        assert_eq!(app.ym.selected, 1);
+        assert!(app.queue.current().is_some());
+    }
+
+    #[test]
+    fn yandex_playlist_opens_on_click() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.active_tab = SourceTab::Yandex;
+        app.ym.section = YmSection::Playlists;
+        app.ym.playlists = vec![YmPlaylist {
+            kind: 3,
+            title: "Любимое".into(),
+            track_count: 4,
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        draw(&mut app, &mut terminal);
+
+        click(&mut app, &HitAction::YmRow(0));
+        assert!(app.ym.open_playlist.is_some());
+    }
+
+    #[test]
+    fn yandex_heart_toggles_the_playing_track() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.active_tab = SourceTab::Yandex;
+        app.ym.section = YmSection::Search;
+        app.ym.account = Some(YmAccountInfo {
+            uid: 1,
+            login: "listener".into(),
+            display_name: "Listener".into(),
+            has_plus: true,
+        });
+        app.ym.search_tracks = vec![track(21)];
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        draw(&mut app, &mut terminal);
+        click(&mut app, &HitAction::YmRow(0));
+        draw(&mut app, &mut terminal);
+        click(&mut app, &HitAction::YmLikeCurrent);
+        assert!(app.ym.like_req.is_some());
+    }
+}
+
