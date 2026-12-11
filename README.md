@@ -1,130 +1,66 @@
-> [!IMPORTANT]
-> **Это форк.** Оригинальный проект: [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli).
-> Форк работает только в Windows (x64 и x86). Системный TLS заменяет rustls, а проверка yt-dlp учитывает медленный старт. Потоки YouTube и радио работают в сетях с DPI. Библиотека показывает реальный битрейт, имена скачанных файлов не дублируют исполнителя.
-> Коротко об отличиях: [Что изменено в форке](#что-изменено-в-форке). Подробно: [FORK.md](FORK.md).
+# music-cli
+
+Терминальный Hi-Res плеер для Windows: локальный lossless, YouTube Music, радио, Яндекс Музыка и SoundCloud в одном окне. Один бинарник, внешние кодеки не нужны.
+
+Форк оригинального v0.4.0 · Windows x64 и x86 · последний релиз v0.4.0-fork.4 (11 декабря 2026)
 
 <p align="center">
   <a href="https://github.com/Pe4enka41/music-cli/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Pe4enka41/music-cli?style=for-the-badge&logo=github&color=3FE0A8&labelColor=0D1117" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/Pe4enka41/music-cli?style=for-the-badge&logo=github&color=3FE0A8&labelColor=0D1117" alt="Последний релиз" />
   </a>
   <a href="https://github.com/Pe4enka41/music-cli/actions/workflows/build.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/Pe4enka41/music-cli/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=0D1117" alt="CI Status" />
-  </a>
-  <a href="https://github.com/noobsera13-hash/music-cli/stargazers">
-    <img src="https://img.shields.io/github/stars/noobsera13-hash/music-cli?style=for-the-badge&logo=starship&logoColor=FFBD2E&color=FFBD2E&labelColor=0D1117" alt="Upstream Stars" />
+    <img src="https://img.shields.io/github/actions/workflow/status/Pe4enka41/music-cli/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=0D1117" alt="Статус CI" />
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/Pe4enka41/music-cli?style=for-the-badge&color=7B8CFF&labelColor=0D1117" alt="License MIT" />
+    <img src="https://img.shields.io/github/license/Pe4enka41/music-cli?style=for-the-badge&color=7B8CFF&labelColor=0D1117" alt="Лицензия MIT" />
   </a>
+  <img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078D6?style=for-the-badge&logo=windows&logoColor=white&labelColor=0D1117" alt="Windows x64 и x86" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Rust-2024-DEA584?style=flat-square&logo=rust&logoColor=white&labelColor=121A24" alt="Rust" />
-  <img src="https://img.shields.io/badge/Windows-x64%20%7C%20x86-0078D6?style=flat-square&logo=windows&logoColor=white&labelColor=121A24" alt="Windows" />
-  <img src="https://img.shields.io/badge/Fork-Windows-3FE0A8?style=flat-square&logo=github&logoColor=white&labelColor=121A24" alt="Fork for Windows" />
-</p>
-
-<p align="center">
-  <b>Быстрый портативный Hi-Res аудиоплеер для терминала на Rust</b> (<code>ratatui</code>, <code>symphonia</code>, <code>cpal</code>, <code>rustfft</code>)<br/>
-  Локальный lossless, YouTube Music, Яндекс Музыка, SoundCloud, интернет-радио, караоке и 5-полосный EQ. Только Windows.
-</p>
-
-<p align="center">
-  <a href="#сборки-этого-форка"><b>Скачать</b></a> ·
-  <a href="#что-изменено-в-форке"><b>Что изменено в форке</b></a> ·
-  <a href="#возможности"><b>Возможности</b></a> ·
   <a href="#установка"><b>Установка</b></a> ·
+  <a href="#чем-отличается"><b>Чем отличается</b></a> ·
+  <a href="#сборки-этого-форка"><b>Скачать</b></a> ·
+  <a href="#возможности"><b>Возможности</b></a> ·
   <a href="#основные-клавиши"><b>Клавиши</b></a> ·
+  <a href="#что-изменено-в-форке"><b>Изменения форка</b></a> ·
   <a href="docs/APPEARANCE.md"><b>Настройка вида</b></a> ·
   <a href="docs/SECURITY.md"><b>Безопасность</b></a>
 </p>
 
+> [!IMPORTANT]
+> **Это форк.** Оригинальный проект: [noobsera13-hash/music-cli](https://github.com/noobsera13-hash/music-cli).
+> Здесь только Windows: системный TLS вместо rustls, исправления YouTube и радио, автообновление библиотеки.
+> Подробный список отличий: [FORK.md](FORK.md).
+
 ---
 
 <p align="center">
-  <img src="assets/demo.gif" alt="music-cli demo" width="820" />
+  <img src="assets/demo.gif" alt="music-cli: терминальный плеер с обложкой, FFT-визуализатором и списком треков" width="820" />
   <br/>
   <sub><a href="docs/APPEARANCE.md">Как настроить шрифт, цвета и HD-обложки как на видео →</a></sub>
 </p>
 
 ---
 
-## Возможности
+## Чем отличается
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Hi-Res звук из коробки</h3>
-      Один бинарник без внешних кодеков: <b>FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A</b>, sinc-ресемплинг (<code>rubato</code>).<br/>
-      • <b>Windows:</b> WASAPI Shared + событийный <b>WASAPI Exclusive</b> с выбором ЦАП (<code>O</code>)
-    </td>
-    <td width="50%" valign="top">
-      <h3>Обложки, FFT и Zen-караоке</h3>
-      • Режимы обложек: <code>ASCII</code>, <code>Pixel</code> (<code>▀</code>) и <code>HD</code> (Kitty / Sixel / iTerm2)<br/>
-      • Анимации: <code>диск</code>, <code>3d ось</code>, <code>статика</code> (<code>V</code>), сборка частицами<br/>
-      • Живой <b>FFT-визуализатор</b> вокруг обложки или столбиками (<code>E</code>)<br/>
-      • <b>Караоке</b> с подсветкой активного слова (<code>.lrc</code>, теги, <code>lrclib.net</code>, прикрепление <code>T</code>)
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>5 источников музыки</h3>
-      • <b>[1] Локальная библиотека:</b> все треки (<code>F1</code>), папки-плейлисты (<code>F4</code>), мгновенная индексация<br/>
-      • <b>[2] YouTube Music:</b> каталог, «Моя волна», стрим с перемоткой, скачивание с тегами и обложкой (<code>D</code>)<br/>
-      • <b>[3] Интернет-радио:</b> 21+ станция (Radio Paradise FLAC, SomaFM, Nightride FM) + <code>radio-browser.info</code><br/>
-      • <b>[4] Яндекс Музыка:</b> поиск, «Моя волна», лайки, плейлисты (<code>L</code>)<br/>
-      • <b>[5] SoundCloud:</b> поиск, стриминг, лайки и плейлисты (<code>L</code>)
-    </td>
-    <td width="50%" valign="top">
-      <h3>EQ, фон, плейлисты и Discord</h3>
-      • <b>5-полосный эквалайзер</b> в реальном времени с пресетами (Flat, Bass Boost, Vocal, Rock, Electronic, Acoustic, Custom)<br/>
-      • <b>Фоновое управление:</b> Windows SMTC + глобальные хоткеи + трей (<code>F8</code>)<br/>
-      • <b>Импорт плейлистов (<code>F7</code>):</b> ссылки Spotify, <code>.m3u/.m3u8</code>, <code>.csv</code> Exportify, <code>.txt</code>, <code>.json</code><br/>
-      • <b>Discord Rich Presence</b> в настройках (<code>O</code>) без сторонних библиотек
-    </td>
-  </tr>
-</table>
+Если нужен только локальный плейлист, подойдут foobar2000 или mpv. Этот плеер для случая, когда локальная музыка и стриминг должны жить в одном окне терминала.
 
----
-
-## Что изменено в форке
-
-База — оригинальный v0.4.0, коммит `2200bde`. Ниже отличия, которые заметны в работе. Полный список с деталями лежит в [FORK.md](FORK.md).
-
-- **TLS через систему.** Все HTTPS-запросы идут через Schannel и системное хранилище сертификатов. В сетях, где DPI рвёт rustls, каталог YouTube Music, аудиопотоки, обложки, тексты, радио, SoundCloud и Яндекс Музыка открываются так же, как в браузере.
-- **Проверка yt-dlp без ложной ошибки.** Таймаут пробы поднят с 2 до 15 секунд, результат кэшируется до конца работы процесса, поэтому каждый трек не ждёт распаковку yt-dlp.
-- **Один повтор при 403 и сетевом сбое.** Плеер сбрасывает кэш ссылки, получает новую и пробует снова. После успешного открытия старое сообщение об ошибке убирается.
-- **Радио, которое отвечало 403.** `LiveIcySource` отправляет браузерный `User-Agent`, поэтому Radio Paradise FLAC/Ogg и SomaFM играют там, где раньше был отказ.
-- **Битрейт AAC как в файле.** Если ES-дескриптор пустой, берётся битрейт контейнера: в списке `AAC 129k`, а не `AAC 6k`. Файлы не перекодируются.
-- **Имена скачиваний без дубля исполнителя.** Имя строится из итоговых тегов: было `Rick Astley - Rick Astley - ...`, стало `Rick Astley - Never Gonna Give You Up [<video id>].m4a`.
-- **Обложка в скачанном файле.** При скачивании из YouTube Music теги и обложка записываются внутрь файла. Трек сразу виден в библиотеке с картинкой, и обложку показывают другие плееры, а не только этот.
-- **Цвета и Unicode в `cmd`.** Классическая консоль Windows больше не переключается на ASCII: рамки, иконки и цвета те же, что в Windows Terminal. ASCII остался в режиме совместимости.
-- **Библиотека обновляется сама.** `notify` следит за папками; новые, изменённые и удалённые файлы появляются через 1,2 секунды без перезапуска, скан инкрементальный.
-- **Версия с меткой форка.** `music --version` показывает `0.4.0+fork.4`, так сборку не спутать с оригинальной v0.4.0.
-- **Сборка только под Windows.** CI собирает x64 и x86; Linux, macOS и Android в этом форке не собираются.
+- **Один бинарник.** Локальные FLAC, ALAC, WAV, MP3, OGG, Opus и AAC плюс четыре сетевых источника. Внешние кодеки ставить не нужно.
+- **Работает в сетях с DPI.** Все HTTPS-запросы идут через системный стек Windows (Schannel), а не через rustls. Это YouTube Music, радио, SoundCloud, Яндекс Музыка и загрузка yt-dlp.
+- **Терминальный интерфейс.** Обложки в трёх режимах, FFT-визуализатор, караоке с подсветкой слов, 5-полосный эквалайзер.
 
 ---
 
 ## Сборки этого форка
 
-> [!IMPORTANT]
-> Это сборка только для Windows. Сборок для других платформ здесь нет. Они остались в [оригинальном проекте](https://github.com/noobsera13-hash/music-cli).
-> Готовые бинарники лежат в [GitHub Releases форка](https://github.com/Pe4enka41/music-cli/releases/latest) вместе с `SHA256SUMS`.
-> Список изменений: [FORK.md](FORK.md).
+Сборки только для Windows. Готовые файлы лежат в [GitHub Releases](https://github.com/Pe4enka41/music-cli/releases/latest) вместе с `SHA256SUMS`, подробный список изменений — в [FORK.md](FORK.md).
 
 | Платформа | Файл в релизе |
 |---|---|
 | **Windows x64** | `music.exe` |
 | **Windows x86 (32 бита)** | `music-windows-x86.exe` |
-
-<p align="center">
-  <a href="https://github.com/Pe4enka41/music-cli/releases/latest">
-    <img src="https://img.shields.io/badge/Скачать_релиз_форка-GitHub_Releases-3FE0A8?style=for-the-badge&logo=github&logoColor=0D1117&labelColor=102924" alt="Скачать релиз форка" />
-  </a>
-  <a href="docs/SECURITY.md">
-    <img src="https://img.shields.io/badge/SHA--256_и_Безопасность-docs%2FSECURITY.md-5CE1E6?style=for-the-badge&logo=shield&logoColor=0D1117&labelColor=132232" alt="Безопасность и SHA-256" />
-  </a>
-</p>
 
 ---
 
@@ -169,6 +105,64 @@ music "D:\Music"     # Windows: открыть конкретную папку
 - `F1` показывает **все треки** библиотеки без дублей. Копия ближе к корню имеет приоритет.
 - `F4` открывает **плейлисты** по папкам. `F5` играет всю папку с подпапками.
 - `F7` импортирует **плейлисты** из `.m3u/.m3u8`, `.csv` (Exportify/Spotify), `.txt`, `.json` и публичных ссылок Spotify (`open.spotify.com/...`). Импорт сопоставляет треки с локальной библиотекой и YouTube Music.
+
+---
+
+## Возможности
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Hi-Res звук</h3>
+      Один бинарник без внешних кодеков: <b>FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A</b>, sinc-ресемплинг (<code>rubato</code>).<br/>
+      • <b>Windows:</b> WASAPI Shared + событийный <b>WASAPI Exclusive</b> с выбором ЦАП (<code>O</code>)
+    </td>
+    <td width="50%" valign="top">
+      <h3>Обложки, FFT и Zen-караоке</h3>
+      • Режимы обложек: <code>ASCII</code>, <code>Pixel</code> (<code>▀</code>) и <code>HD</code> (Kitty / Sixel / iTerm2)<br/>
+      • Анимации: <code>диск</code>, <code>3d ось</code>, <code>статика</code> (<code>V</code>), сборка частицами<br/>
+      • Живой <b>FFT-визуализатор</b> вокруг обложки или столбиками (<code>E</code>)<br/>
+      • <b>Караоке</b> с подсветкой активного слова (<code>.lrc</code>, теги, <code>lrclib.net</code>, прикрепление <code>T</code>)
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>5 источников музыки</h3>
+      • <b>[1] Локальная библиотека:</b> все треки (<code>F1</code>), папки-плейлисты (<code>F4</code>), индекс с кэшем по размеру и mtime<br/>
+      • <b>[2] YouTube Music:</b> каталог, «Моя волна», стрим с перемоткой, скачивание с тегами и обложкой (<code>D</code>)<br/>
+      • <b>[3] Интернет-радио:</b> 21+ станция (Radio Paradise FLAC, SomaFM, Nightride FM) + <code>radio-browser.info</code><br/>
+      • <b>[4] Яндекс Музыка:</b> поиск, «Моя волна», лайки, плейлисты (<code>L</code>)<br/>
+      • <b>[5] SoundCloud:</b> поиск, стриминг, лайки и плейлисты (<code>L</code>)
+    </td>
+    <td width="50%" valign="top">
+      <h3>EQ, фон, плейлисты и Discord</h3>
+      • <b>5-полосный эквалайзер</b> в реальном времени с пресетами (Flat, Bass Boost, Vocal, Rock, Electronic, Acoustic, Custom)<br/>
+      • <b>Фоновое управление:</b> Windows SMTC + глобальные хоткеи + трей (<code>F8</code>)<br/>
+      • <b>Импорт плейлистов (<code>F7</code>):</b> ссылки Spotify, <code>.m3u/.m3u8</code>, <code>.csv</code> Exportify, <code>.txt</code>, <code>.json</code><br/>
+      • <b>Discord Rich Presence</b> в настройках (<code>O</code>) без сторонних библиотек
+    </td>
+  </tr>
+</table>
+
+---
+
+## Что изменено в форке
+
+База — оригинальный v0.4.0, коммит `2200bde`. Ниже отличия, которые заметны в работе. Полный список с деталями лежит в [FORK.md](FORK.md).
+
+- **TLS через систему.** Все HTTPS-запросы идут через Schannel и системное хранилище сертификатов. В сетях, где DPI рвёт rustls, каталог YouTube Music, аудиопотоки, обложки, тексты, радио, SoundCloud и Яндекс Музыка открываются так же, как в браузере.
+- **Проверка yt-dlp без ложной ошибки.** Таймаут пробы поднят с 2 до 15 секунд, результат кэшируется до конца работы процесса, поэтому каждый трек не ждёт распаковку yt-dlp.
+- **Один повтор при 403 и сетевом сбое.** Плеер сбрасывает кэш ссылки, получает новую и пробует снова. После успешного открытия старое сообщение об ошибке убирается.
+- **Радио, которое отвечало 403.** `LiveIcySource` отправляет браузерный `User-Agent`, поэтому Radio Paradise FLAC/Ogg и SomaFM играют там, где раньше был отказ.
+- **Битрейт AAC как в файле.** Если ES-дескриптор пустой, берётся битрейт контейнера: в списке `AAC 129k`, а не `AAC 6k`. Файлы не перекодируются.
+- **Имена скачиваний без дубля исполнителя.** Имя строится из итоговых тегов: было `Rick Astley - Rick Astley - ...`, стало `Rick Astley - Never Gonna Give You Up [<video id>].m4a`.
+- **Обложка в скачанном файле.** При скачивании из YouTube Music теги и обложка записываются внутрь файла. Трек сразу виден в библиотеке с картинкой, и обложку показывают другие плееры, а не только этот.
+- **Цвета и Unicode в `cmd`.** Классическая консоль Windows больше не переключается на ASCII: рамки, иконки и цвета те же, что в Windows Terminal. ASCII остался в режиме совместимости.
+- **Библиотека обновляется сама.** `notify` следит за папками; новые, изменённые и удалённые файлы появляются через 1,2 секунды без перезапуска, скан инкрементальный.
+- **Версия с меткой форка.** `music --version` показывает `0.4.0+fork.4`, так сборку не спутать с оригинальной v0.4.0.
+- **Сборка только под Windows.** CI собирает x64 и x86; Linux, macOS и Android в этом форке не собираются.
+
+---
 
 ## Основные клавиши
 
