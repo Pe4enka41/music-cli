@@ -617,17 +617,15 @@ pub fn set_track_liked(
     liked: bool,
 ) -> Result<(), String> {
     let action = if liked { "add-multiple" } else { "remove" };
-    let mut url = url::Url::parse(&format!("{API}/users/{uid}/likes/tracks/{action}"))
-        .map_err(|_| "Некорректный адрес лайков Яндекс Музыки")?;
-    url.query_pairs_mut().append_pair("track-ids", track_id);
+    let url = format!("{API}/users/{uid}/likes/tracks/{action}");
     let response = agent
-        .post(url.as_str())
+        .post(&url)
         .header("Authorization", &format!("OAuth {token}"))
         .header("Accept", "application/json")
         .config()
         .http_status_as_error(false)
         .build()
-        .send_json(&serde_json::json!({}))
+        .send_form([("track-ids", track_id)])
         .map_err(|_| "Яндекс Музыка недоступна. Проверь интернет")?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
