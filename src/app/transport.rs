@@ -840,16 +840,19 @@ mod tests {
     }
 
     fn opened(app: &mut App, audio: &Receiver<AudioCommand>) -> (RequestId, TrackId) {
-        let AudioCommand::Open {
-            request_id,
-            playable,
-            ..
-        } = audio.try_recv().unwrap()
-        else {
-            panic!("expected Open")
-        };
-        app.handle_opened(request_id);
-        (request_id, playable.track_id)
+        loop {
+            match audio.try_recv().expect("expected Open") {
+                AudioCommand::Open {
+                    request_id,
+                    playable,
+                    ..
+                } => {
+                    app.handle_opened(request_id);
+                    return (request_id, playable.track_id);
+                }
+                _ => continue,
+            }
+        }
     }
 
     fn playing_snapshot(app: &mut App, track_id: TrackId) {
@@ -1381,7 +1384,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_late_forbidden_without_refresh_and_evicts_the_cached_url() {
+    fn late_forbidden_reresolves_once_then_reports_the_error() {
         let (mut app, audio, _) = App::for_test(AppConfig::default());
         let (requests, _) = workers(&mut app);
         let id = "FixtureAt01";
@@ -1402,6 +1405,19 @@ mod tests {
             true,
         );
         assert!(app.ytm.resolved_cache.get(id, SystemTime::now()).is_none());
+        assert!(app.ytm.playback_error.is_none());
+        let retry = requests
+            .try_recv()
+            .expect("a fresh URL should be requested after a 403");
+        app.handle_resolve(resolved(retry, "https://audio.invalid/retry"));
+        let (request, track_id) = opened(&mut app, &audio);
+        app.handle_source_failed(
+            DecodeError::Http(HttpAudioError::Forbidden),
+            request,
+            track_id,
+            2000,
+            true,
+        );
         assert!(
             app.ytm
                 .playback_error
